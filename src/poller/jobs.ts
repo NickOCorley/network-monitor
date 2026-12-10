@@ -7,9 +7,12 @@ import { db } from "@/db";
 import { devices, events, fdbEntries, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
+import { updateOui } from "@/lib/oui";
 import { fetchComputers } from "./ad";
+import { readArpTable } from "./arp";
 import { forwardLookup, reverseLookup } from "./dns";
 import { displayName, logEvent, removeSource, upsertDevice } from "./inventory";
+import { nbstat } from "./netbios";
 import { probe } from "./probe";
 import { getArp, getFdb, getInterfaces, getSystem } from "./snmp";
 import { fetchUnifi } from "./unifi";
@@ -86,6 +89,9 @@ export async function scanSubnet(subnet: Subnet): Promise<string> {
     else await db().update(devices).set({ lastSeenAt: now }).where(eq(devices.ip, ip));
   });
 
+  // Learn MACs (and so vendors and device types) for what answered.
+  if (alive.length) await identifyDevices(alive.map((a) => a.ip)).catch((err) => console.error("[poller] identify after scan:", err));
+
   const ms = Date.now() - started;
   await db()
     .update(subnets)
@@ -113,6 +119,51 @@ export async function scanDueSubnets(): Promise<string | null> {
     }
   }
   return out.join(" · ");
+}
+
+/* ------------------------------------------------------------------ */
+/* Identification: MAC → vendor → device type                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Fills in MAC, vendor, NetBIOS name and device type for devices that are up and still missing
+ * some of them. MACs come from the local ARP table (same subnet as the server, host networking only)
+ * and NetBIOS (Windows and Hyper-V VMs, any subnet). `ips` limits it to those addresses.
+ */
+export async function identifyDevices(ips?: string[]): Promise<string> {
+  const arp = await readArpTable();
+  const rows = await db()
+    .select()
+    .from(devices)
+    .where(and(eq(devices.status, "up"), ips ? inArray(devices.ip, ips) : undefined));
+  const candidates = rows.filter((d) => !d.mac || !d.vendor || !d.hostname || (d.kind === "unknown" && !d.kindLocked));
+
+  let macs = 0;
+  let names = 0;
+  let vendors = 0;
+  let kinds = 0;
+  await mapLimit(candidates, 32, async (d) => {
+    let mac = d.mac ?? arp.get(d.ip) ?? null;
+    const nb = config.netbiosLookup && (!mac || !d.hostname) ? await nbstat(d.ip, 1000) : null;
+    mac = mac ?? nb?.mac ?? null;
+    const hostname = d.hostname ? undefined : (nb?.name?.toLowerCase() ?? undefined);
+    await upsertDevice(d.ip, "scan", { fill: { mac, hostname }, addSource: false });
+    const [after] = await db().select({ mac: devices.mac, vendor: devices.vendor, hostname: devices.hostname, kind: devices.kind }).from(devices).where(eq(devices.id, d.id));
+    if (!after) return;
+    if (!d.mac && after.mac) macs++;
+    if (!d.hostname && after.hostname) names++;
+    if (!d.vendor && after.vendor) vendors++;
+    if (d.kind === "unknown" && after.kind !== "unknown") kinds++;
+  });
+  return `${candidates.length} checked · ${macs} MACs found · ${names} names from NetBIOS · ${vendors} vendors · ${kinds} device types guessed`;
+}
+
+/** Weekly refresh of the IEEE vendor list. */
+export async function ouiUpdate(): Promise<string> {
+  const msg = await updateOui();
+  // New prefixes may name devices that had none.
+  const named = await identifyDevices();
+  return `${msg} · ${named}`;
 }
 
 /* ------------------------------------------------------------------ */

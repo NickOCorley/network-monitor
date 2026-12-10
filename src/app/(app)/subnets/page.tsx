@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, subnets } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { Empty, Page, PageHead, Panel, TableWrap, mono, rowLink, td, th } from "@/components/bits";
+import { Empty, Page, PageHead, Panel, TableWrap, mono, td, th } from "@/components/bits";
+import { RowLink, HoverRow } from "@/components/interactive";
 import { requireUser } from "@/lib/auth";
 import { timeAgo } from "@/lib/format";
 import { ipSortKey, parseCidr } from "@/lib/net";
@@ -57,11 +57,11 @@ export default async function SubnetsPage() {
                 const size = parseCidr(sn.cidr)?.size ?? 0;
                 const scanning = sn.scanRequestedAt && (!sn.lastScanAt || sn.scanRequestedAt > sn.lastScanAt);
                 return (
-                  <tr key={sn.id}>
+                  <HoverRow key={sn.id}>
                     <td style={td}>
-                      <Link href={`/devices?subnet=${sn.id}`} style={{ ...rowLink, ...mono }}>
+                      <RowLink href={`/devices?subnet=${sn.id}`} style={{ ...mono }}>
                         {sn.cidr}
-                      </Link>
+                      </RowLink>
                       <div style={{ ...s.small, fontSize: "0.8rem" }}>
                         {sn.name ? `${sn.name} · ` : ""}
                         {(size > 2 ? size - 2 : size).toLocaleString()} addresses
@@ -88,7 +88,7 @@ export default async function SubnetsPage() {
                     <td style={{ ...td, minWidth: 200 }} colSpan={2}>
                       <SubnetActions id={sn.id} cidr={sn.cidr} enabled={sn.scanEnabled} interval={sn.scanIntervalMin} scanning={Boolean(scanning)} />
                     </td>
-                  </tr>
+                  </HoverRow>
                 );
               })}
             </tbody>

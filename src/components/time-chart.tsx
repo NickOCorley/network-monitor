@@ -6,7 +6,7 @@
  * Series colors are the validated categorical slots 1 and 2 (blue, orange); status red is only
  * used for the no-reply markers, which always come with a legend label.
  */
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useEffect } from "react";
 import { bps, ms } from "@/lib/format";
 import { color, font, radius, s, shadow, space } from "@/ui/theme";
 
@@ -49,6 +49,9 @@ export function TimeChart({
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [hover, setHover] = useState<number | null>(null);
+  // Time labels use the browser's time zone, so they're drawn after hydration (the server's may differ).
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
 
   useLayoutEffect(() => {
     const el = wrap.current;
@@ -142,7 +145,7 @@ export function TimeChart({
           ))}
           {xTicks.map((t, i) => (
             <text key={t} x={x(t)} y={height - 6} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} fill={color.muted} fontFamily={font.body}>
-              {timeFmt(t, longRange)}
+              {mounted ? timeFmt(t, longRange) : null}
             </text>
           ))}
           {failures?.map((f, i) =>
@@ -213,7 +216,7 @@ export function TimeChart({
                 .reverse()
                 .map(({ t, i }) => (
                   <tr key={t} style={{ borderTop: `1px solid ${color.border}` }}>
-                    <td style={{ padding: "4px 8px" }}>{new Date(t).toLocaleString()}</td>
+                    <td style={{ padding: "4px 8px" }}>{mounted ? new Date(t).toLocaleString() : null}</td>
                     {series.map((sr) => (
                       <td key={sr.name} style={{ padding: "4px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                         {sr.values[i] === null ? "—" : format(sr.values[i]!)}

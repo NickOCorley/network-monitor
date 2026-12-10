@@ -1,8 +1,10 @@
 /**
  * UniFi Network controller client. Two ways in:
- *  - UNIFI_API_KEY (UniFi OS consoles, Network 9+): the official integration API.
- *  - UNIFI_USERNAME + UNIFI_PASSWORD: the classic API, on UniFi OS or a self-hosted controller.
- *    Gives more detail (which switch port / AP each client is on, firmware).
+ *  - UNIFI_USERNAME + UNIFI_PASSWORD: the classic API. Works on a self-hosted Network Application
+ *    (the Windows/Linux controller, https://host:8443, /api/login) and on UniFi OS consoles
+ *    (/api/auth/login, then /proxy/network/...). Gives which switch port / AP each client is on.
+ *  - UNIFI_API_KEY (UniFi OS consoles, Network 9+ only): the official integration API.
+ * UNIFI_CONTROLLER says which kind it is; "auto" asks the server.
  * Controllers usually have self-signed certificates, so TLS isn't verified unless UNIFI_VERIFY_TLS=true.
  */
 import http from "node:http";
@@ -146,21 +148,59 @@ async function viaApiKey(): Promise<{ devices: UnifiDevice[]; clients: UnifiClie
 
 /* ------------------------------ Classic login ------------------------------ */
 
+/** The controller's own error code, like "api.err.Invalid", when it sent one. */
+function apiError(res: Res): string | null {
+  try {
+    return (JSON.parse(res.body) as { meta?: { msg?: string } }).meta?.msg ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const loginMessages: Record<string, string> = {
+  "api.err.Invalid": "wrong username or password",
+  "api.err.Ubic2faTokenRequired": "this account uses two-factor sign-in. Create a local admin without it",
+  "api.err.LoginRequired": "the controller refused the login",
+};
+
+/**
+ * Self-hosted Network Application or UniFi OS? A self-hosted controller redirects / to /manage;
+ * a UniFi OS console serves its app at / and sends an X-CSRF-Token header.
+ */
+async function isUnifiOs(url: string): Promise<boolean> {
+  const mode = config.unifi.controller;
+  if (mode !== "auto") return mode === "unifi-os";
+  const port = new URL(url).port;
+  try {
+    const res = await request(`${url}/`);
+    if (res.headers["x-csrf-token"]) return true;
+    if (res.status >= 300 && res.status < 400) return !String(res.headers.location ?? "").includes("/manage");
+  } catch {
+    // Fall through to the port guess; the login below reports the real connection error.
+  }
+  return port !== "8443";
+}
+
 async function viaLogin(): Promise<{ devices: UnifiDevice[]; clients: UnifiClient[] }> {
   const { url, username, password, site } = config.unifi;
   const creds = { username, password, remember: false };
 
-  // UniFi OS (UDM, Cloud Key Gen2+, UCG, self-hosted UniFi OS Server) first, then the classic controller.
-  let prefix = "/proxy/network";
-  let res = await request(`${url}/api/auth/login`, { method: "POST", body: creds });
-  if (res.status === 404 || res.status === 405) {
-    prefix = "";
-    res = await request(`${url}/api/login`, { method: "POST", body: creds });
+  let prefix = (await isUnifiOs(url)) ? "/proxy/network" : "";
+  let res = await request(`${url}${prefix ? "/api/auth/login" : "/api/login"}`, { method: "POST", body: creds });
+  // Guessed wrong in auto mode: try the other kind once.
+  if (config.unifi.controller === "auto" && (res.status === 404 || res.status === 405)) {
+    prefix = prefix ? "" : "/proxy/network";
+    res = await request(`${url}${prefix ? "/api/auth/login" : "/api/login"}`, { method: "POST", body: creds });
   }
-  if (res.status < 200 || res.status >= 300) throw new Error(`UniFi login failed: HTTP ${res.status}`);
+  if (res.status < 200 || res.status >= 300) {
+    const code = apiError(res);
+    const why = (code && loginMessages[code]) ?? (res.status === 401 || res.status === 403 ? "wrong username or password" : res.status === 404 ? `no UniFi login page at this address. Check the address and the controller type` : code);
+    throw new Error(`UniFi login failed (HTTP ${res.status})${why ? `: ${why}` : ""}`);
+  }
 
   const cookie = (res.headers["set-cookie"] ?? []).map((c) => c.split(";")[0]).join("; ");
-  const csrf = res.headers["x-csrf-token"];
+  // UniFi OS sends the CSRF token as a header; the self-hosted controller as a csrf_token cookie.
+  const csrf = res.headers["x-csrf-token"] ?? /(?:^|; )csrf_token=([^;]+)/.exec(cookie)?.[1];
   const headers: Record<string, string> = { Cookie: cookie, ...(typeof csrf === "string" ? { "X-CSRF-Token": csrf } : {}) };
 
   type Wrapped<T> = { data: T[] };
@@ -182,11 +222,14 @@ async function viaLogin(): Promise<{ devices: UnifiDevice[]; clients: UnifiClien
     request(`${url}${prefix}/api/s/${encodeURIComponent(site)}/stat/device`, { headers }),
     request(`${url}${prefix}/api/s/${encodeURIComponent(site)}/stat/sta`, { headers }),
   ]);
+  // Best effort: end the session so logins don't pile up on the controller.
+  request(`${url}${prefix === "" ? "/api/logout" : "/api/auth/logout"}`, { method: "POST", headers, body: {} }).catch(() => {});
+
+  if (apiError(d) === "api.err.NoSiteContext" || apiError(c) === "api.err.NoSiteContext")
+    throw new Error(`UniFi site "${site}" wasn't found. Use the site ID from the controller's address bar (…/manage/site/<id>/…).`);
   const rawDevices = json<Wrapped<D>>(d, "UniFi devices").data;
   const rawClients = json<Wrapped<C>>(c, "UniFi clients").data;
 
-  // Best effort: end the session so logins don't pile up on the controller.
-  request(`${url}${prefix === "" ? "/api/logout" : "/api/auth/logout"}`, { method: "POST", headers }).catch(() => {});
 
   const states: Record<number, string> = { 0: "offline", 1: "online", 2: "pending adoption", 4: "upgrading", 5: "provisioning", 6: "heartbeat missed" };
   const devices: UnifiDevice[] = rawDevices.map((x) => ({

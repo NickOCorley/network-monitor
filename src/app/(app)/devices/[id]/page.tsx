@@ -6,7 +6,8 @@ import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, events, interfaces, snmpProfiles, subnets } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { Empty, Facts, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, rowLink, td, th } from "@/components/bits";
+import { Empty, Facts, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
+import { RowLink, HoverRow } from "@/components/interactive";
 import { EventList } from "@/components/event-list";
 import { TimeChart } from "@/components/time-chart";
 import { requireUser } from "@/lib/auth";
@@ -208,9 +209,9 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               {ifs.map((i) => (
                 <tr key={i.id} style={i.id === chosenIf?.id ? { background: color.accentSoft } : undefined}>
                   <td style={td}>
-                    <Link href={`/devices/${id}?range=${rangeKey}&if=${i.id}`} style={rowLink} scroll={false}>
+                    <RowLink href={`/devices/${id}?range=${rangeKey}&if=${i.id}`} scroll={false}>
                       {i.name || `if${i.ifIndex}`}
-                    </Link>
+                    </RowLink>
                   </td>
                   <td style={{ ...td, fontSize: "0.86rem" }}>{i.alias || (i.descr !== i.name ? i.descr : "")}</td>
                   <td style={td}>
@@ -240,18 +241,18 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
             </thead>
             <tbody>
               {attached.map((a) => (
-                <tr key={a.id}>
+                <HoverRow key={a.id}>
                   <td style={td}>
                     <StatusPill status={a.status} paused={!a.monitored} />
                   </td>
                   <td style={td}>
-                    <Link href={`/devices/${a.id}`} style={rowLink}>
+                    <RowLink href={`/devices/${a.id}`}>
                       {displayName(a)}
-                    </Link>
+                    </RowLink>
                   </td>
                   <td style={{ ...td, ...mono }}>{a.ip}</td>
                   <td style={td}>{a.uplinkPort ?? "—"}</td>
-                </tr>
+                </HoverRow>
               ))}
             </tbody>
           </TableWrap>

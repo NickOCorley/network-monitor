@@ -66,8 +66,8 @@ export function macFromBytes(buf: Buffer | Uint8Array | number[]): string | null
 }
 
 /**
- * Vendor from the MAC's OUI. A short starter list (virtualization, Ubiquiti, Sophos…), not the full IEEE
- * registry. UniFi fills in vendors for the clients it knows. Unknown prefixes return null.
+ * Curated vendor names for common prefixes. These win over the IEEE registry because they say more
+ * (IEEE lists 00:15:5D as "Microsoft Corporation"; this list says Hyper-V, which marks the device as a VM).
  */
 const OUI: Record<string, string> = {
   "00155d": "Microsoft Hyper-V",
@@ -97,10 +97,29 @@ const OUI: Record<string, string> = {
   "e45f01": "Raspberry Pi",
 };
 
+/** Shown instead of a vendor for randomized MACs (phones, laptops with Wi-Fi privacy on). */
+export const PRIVATE_MAC = "Private (randomized) MAC";
+
+/** The IEEE registry, loaded on the server by src/lib/oui.ts. Keys are 6, 7 or 9 hex digits. */
+type OuiRegistry = Map<string, string>;
+const registry = () => (globalThis as unknown as { __nmOui?: OuiRegistry }).__nmOui;
+
+/**
+ * Vendor from the MAC's OUI: the curated list, then the full IEEE registry when it has been
+ * downloaded (most specific assignment first: MA-S, MA-M, MA-L). Unknown prefixes return null.
+ */
 export function vendorFromMac(mac: string | null | undefined): string | null {
   const m = normalizeMac(mac);
   if (!m) return null;
-  return OUI[m.replace(/:/g, "").slice(0, 6)] ?? null;
+  const hex = m.replace(/:/g, "");
+  const curated = OUI[hex.slice(0, 6)];
+  if (curated) return curated;
+  const reg = registry();
+  const hit = reg?.get(hex.slice(0, 9)) ?? reg?.get(hex.slice(0, 7)) ?? reg?.get(hex.slice(0, 6));
+  if (hit) return hit;
+  // Second-lowest bit of the first byte set = locally administered, usually a randomized MAC.
+  if (parseInt(hex.slice(0, 2), 16) & 0x02) return PRIVATE_MAC;
+  return null;
 }
 
 /** Runs `fn` over `items` with at most `limit` in flight. */

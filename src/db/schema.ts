@@ -215,6 +215,12 @@ export const settings = pgTable("settings", {
   updatedAt: timestamp(tz).notNull().defaultNow(),
 });
 
+/** IEEE MAC address registry (MA-L, MA-M, MA-S), refreshed by the "oui" job. Prefix: 6, 7 or 9 hex digits. */
+export const ouiVendors = pgTable("oui_vendors", {
+  prefix: text().primaryKey(),
+  vendor: text().notNull(),
+});
+
 export type Device = typeof devices.$inferSelect;
 export type Subnet = typeof subnets.$inferSelect;
 export type SnmpProfile = typeof snmpProfiles.$inferSelect;

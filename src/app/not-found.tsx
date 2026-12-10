@@ -1,4 +1,5 @@
-import { Button, Container } from "@/ui/components";
+import { Container } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { s, space } from "@/ui/theme";
 
 export default function NotFound() {

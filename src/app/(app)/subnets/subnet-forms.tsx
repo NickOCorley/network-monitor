@@ -3,7 +3,7 @@
 import { useActionState, useEffect, useRef, useTransition } from "react";
 import { addSubnet, deleteSubnet, scanSubnetNow, setSubnetEnabled, setSubnetInterval, type FormState } from "@/app/(app)/actions";
 import { intervalLabel, SCAN_INTERVALS } from "@/lib/format";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { useConfirm } from "@/ui/dialog";
 import { Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -41,7 +41,7 @@ export function AddSubnetForm() {
         </Field>
       </FormGrid>
       <div>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" pending={pending}>
           {pending ? "Adding…" : "Add subnet"}
         </Button>
       </div>
@@ -76,7 +76,7 @@ export function SubnetActions({ id, cidr, enabled, interval, scanning }: { id: n
       <Button
         variant="secondary"
         style={small}
-        disabled={pending || scanning}
+        pending={pending || scanning}
         onClick={() =>
           start(async () => {
             await scanSubnetNow(id);
@@ -89,7 +89,7 @@ export function SubnetActions({ id, cidr, enabled, interval, scanning }: { id: n
       <Button
         variant="ghost"
         style={small}
-        disabled={pending}
+        pending={pending}
         aria-label={`Remove ${cidr}`}
         onClick={async () => {
           const ok = await confirm({

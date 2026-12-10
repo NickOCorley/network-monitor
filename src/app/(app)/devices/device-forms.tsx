@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useRef, useTransition } from "react";
 import { addDevice, removeStaleDevices, type FormState } from "@/app/(app)/actions";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { useConfirm } from "@/ui/dialog";
 import { Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -31,7 +31,7 @@ export function AddDeviceForm() {
         </Field>
       </FormGrid>
       <div>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" pending={pending}>
           {pending ? "Adding…" : "Add device"}
         </Button>
       </div>

@@ -1,0 +1,160 @@
+/** Server-side pieces shared by the Settings pages. */
+import { count, isNotNull } from "drizzle-orm";
+import { db } from "@/db";
+import { devices, jobs, snmpProfiles } from "@/db/schema";
+import { Panel, TableWrap, td, th } from "@/components/bits";
+import { HoverRow } from "@/components/interactive";
+import { config } from "@/lib/config";
+import { timeAgo } from "@/lib/format";
+import { jobDefs, type JobName } from "@/lib/job-defs";
+import { SECTIONS, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
+import { ouiCount } from "@/lib/oui";
+import { isUnreadable, loadSettings, portalValue, settingSource } from "@/lib/settings-store";
+import { Badge } from "@/ui/components";
+import { color, s, space } from "@/ui/theme";
+import type { SectionKey, SectionStatus } from "./sections";
+import { RunJob } from "./settings-forms";
+import { SettingsSectionForm, type FieldState } from "./settings-section";
+
+/** What each field currently is (portal → .env → default). Secrets only report whether one is set. */
+export function fieldStates(section: SettingSection): FieldState[] {
+  return SETTING_FIELDS.filter((f) => f.section === section).map((field) => {
+    const source = settingSource(field.key);
+    const current = portalValue(field.key) ?? process.env[field.key]?.trim() ?? field.default;
+    if (field.type === "secret") return { field, value: "", source, secretSet: Boolean(current), unreadable: isUnreadable(field.key) };
+    return { field, value: current === "" && source !== "portal" ? field.default : current, source };
+  });
+}
+
+/** One settings section as a panel: intro and form. */
+export function SectionForm({ section, testLabel }: { section: SettingSection; testLabel?: string }) {
+  return (
+    <Panel title={SECTIONS[section].title}>
+      <div style={s.stack(space.md)}>
+        <p style={s.small}>{SECTIONS[section].intro}</p>
+        <SettingsSectionForm section={section} fields={fieldStates(section)} testLabel={testLabel} />
+      </div>
+    </Panel>
+  );
+}
+
+export async function jobRows() {
+  return new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
+}
+
+/** Last run, result and a Run now button for the given jobs. */
+export async function JobsTable({ names, title = "Background jobs" }: { names: readonly JobName[]; title?: string }) {
+  const rows = await jobRows();
+  const now = Date.now();
+  return (
+    <Panel title={title} pad={false}>
+      <TableWrap>
+        <thead>
+          <tr>
+            <th style={th}>Job</th>
+            <th style={th}>Last run</th>
+            <th style={th}>Result</th>
+            <th style={th}>
+              <span style={s.srOnly}>Actions</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {names.map((name) => {
+            const def = jobDefs[name];
+            const row = rows.get(name);
+            const enabled = def.enabled();
+            const requested = Boolean(row?.requestedAt && (!row.startedAt || row.requestedAt > row.startedAt));
+            return (
+              <HoverRow key={name}>
+                <td style={{ ...td, minWidth: 220 }}>
+                  <strong style={{ color: color.ink }}>{def.label}</strong>
+                  <div style={{ ...s.small, fontSize: "0.8rem" }}>{def.description}</div>
+                </td>
+                <td style={{ ...td, whiteSpace: "nowrap" }}>
+                  {row?.startedAt ? timeAgo(row.startedAt, now) : "Not yet"}
+                  {row?.durationMs ? <div style={{ ...s.small, fontSize: "0.8rem" }}>took {(row.durationMs / 1000).toFixed(1)}s</div> : null}
+                </td>
+                <td style={{ ...td, minWidth: 240 }}>
+                  {!enabled ? (
+                    <>
+                      <Badge>Not set up</Badge>
+                      <div style={{ ...s.small, fontSize: "0.8rem", marginTop: 4 }}>{def.disabledReason}</div>
+                    </>
+                  ) : row?.ok === false ? (
+                    <>
+                      <Badge tone="bad">Failed</Badge>
+                      <div style={{ fontSize: "0.85rem", marginTop: 4, color: color.bad, overflowWrap: "anywhere" }}>{row.message}</div>
+                    </>
+                  ) : row?.ok ? (
+                    <>
+                      <Badge tone="ok">OK</Badge>
+                      <div style={{ ...s.small, fontSize: "0.85rem", marginTop: 4 }}>{row.message}</div>
+                    </>
+                  ) : (
+                    <span style={s.small}>Waiting for first run</span>
+                  )}
+                </td>
+                <td style={{ ...td, textAlign: "right" }}>{enabled ? <RunJob name={name} label={def.label} requested={requested} /> : null}</td>
+              </HoverRow>
+            );
+          })}
+        </tbody>
+      </TableWrap>
+    </Panel>
+  );
+}
+
+/** Status of a connection that syncs through one job. */
+function syncStatus(name: "ad" | "unifi", configured: boolean, rows: Awaited<ReturnType<typeof jobRows>>, now: number): SectionStatus {
+  if (!configured) return { tone: "off", label: "Not set up" };
+  const row = rows.get(name);
+  if (row?.ok === false) return { tone: "bad", label: "Failed", summary: row.message ?? undefined };
+  if (row?.ok) return { tone: "ok", label: "Connected", summary: `${row.message} · synced ${timeAgo(row.startedAt, now)}` };
+  return { tone: "info", label: "Starting", summary: "The first sync starts within a few seconds." };
+}
+
+/** One line per section for the sidebar and the overview. */
+export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatus>> {
+  await loadSettings();
+  const now = Date.now();
+  const rows = await jobRows();
+  const [[profiles], [answering], vendors] = await Promise.all([
+    db().select({ n: count() }).from(snmpProfiles),
+    db().select({ n: count() }).from(devices).where(isNotNull(devices.snmpProfileId)),
+    ouiCount(),
+  ]);
+  const failing = Object.values(jobDefs).filter((d) => d.enabled() && rows.get(d.name)?.ok === false);
+  const snmpFailed = (["snmp-poll", "snmp-tables"] as const).map((n) => rows.get(n)).find((r) => r?.ok === false);
+  const dns = config.dnsServers;
+  const ports = config.tcpProbePorts;
+
+  return {
+    overview: { tone: "info", label: "" },
+    ad: syncStatus("ad", config.ad.configured, rows, now),
+    unifi: syncStatus("unifi", config.unifi.configured, rows, now),
+    snmp:
+      profiles!.n === 0
+        ? { tone: "off", label: "No profiles" }
+        : snmpFailed
+          ? { tone: "bad", label: "Failed", summary: snmpFailed.message ?? undefined }
+          : {
+              tone: "ok",
+              label: `${profiles!.n} profile${profiles!.n === 1 ? "" : "s"}`,
+              summary: `${answering!.n} device${answering!.n === 1 ? "" : "s"} answering SNMP.`,
+            },
+    network: {
+      tone: "info",
+      label: "",
+      summary: `DNS: ${dns.length ? dns.join(", ") : "the container's resolver"}. Fallback ports: ${ports.length ? ports.join(", ") : "none (ping only)"}. Vendor list: ${vendors ? `${vendors.toLocaleString("en-US")} IEEE prefixes` : "built-in only"}.`,
+    },
+    monitoring: {
+      tone: "info",
+      label: "",
+      summary: `Checked every ${config.pingIntervalSec}s, down after ${config.downAfterFails} missed. History kept ${config.retentionDays} days.`,
+    },
+    jobs: failing.length
+      ? { tone: "bad", label: `${failing.length} failing`, summary: `${failing.map((d) => d.label).join(", ")}.` }
+      : { tone: "ok", label: "All OK", summary: "Every set-up job's last run worked." },
+  };
+}

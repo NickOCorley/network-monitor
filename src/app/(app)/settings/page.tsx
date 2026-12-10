@@ -1,192 +1,66 @@
 import type { Metadata } from "next";
-import { asc } from "drizzle-orm";
-import { db } from "@/db";
-import { jobs, snmpProfiles } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { Empty, Facts, Page, PageHead, Panel, TableWrap, td, th } from "@/components/bits";
-import { loginMethods, requireUser } from "@/lib/auth";
+import { Facts, Panel } from "@/components/bits";
+import { LiftCard } from "@/components/interactive";
+import { loginMethods } from "@/lib/auth";
 import { config } from "@/lib/config";
-import { timeAgo } from "@/lib/format";
-import { JOB_NAMES, jobDefs } from "@/lib/job-defs";
 import { Badge } from "@/ui/components";
-import { color, s, space } from "@/ui/theme";
-import { SECTIONS, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
-import { isUnreadable, portalValue, settingSource } from "@/lib/settings-store";
-import { AddProfileForm, DeleteProfile, RunJob } from "./settings-forms";
-import { SettingsSectionForm, type FieldState } from "./settings-section";
-
-/** What each field currently is (portal → .env → default). Secrets only report whether one is set. */
-function fieldStates(section: SettingSection): FieldState[] {
-  return SETTING_FIELDS.filter((f) => f.section === section).map((field) => {
-    const source = settingSource(field.key);
-    const current = portalValue(field.key) ?? process.env[field.key]?.trim() ?? field.default;
-    if (field.type === "secret") return { field, value: "", source, secretSet: Boolean(current), unreadable: isUnreadable(field.key) };
-    return { field, value: current === "" && source !== "portal" ? field.default : current, source };
-  });
-}
-
-const sectionNav: { id: string; label: string }[] = [
-  { id: "jobs", label: "Jobs" },
-  { id: "ad", label: "Active Directory" },
-  { id: "unifi", label: "UniFi" },
-  { id: "snmp", label: "SNMP" },
-  { id: "network", label: "Network and DNS" },
-  { id: "monitoring", label: "Monitoring" },
-];
+import { Icon } from "@/ui/icon";
+import { color, radius, s, space } from "@/ui/theme";
+import { SETTINGS_NAV, type StatusTone } from "./sections";
+import { sectionStatuses } from "./shared";
 
 export const metadata: Metadata = { title: "Settings" };
 
-export default async function SettingsPage() {
-  await requireUser();
-  const now = Date.now();
-  const jobRows = new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
-  const profiles = await db().select().from(snmpProfiles).orderBy(asc(snmpProfiles.priority), asc(snmpProfiles.id));
+const badgeTone: Record<StatusTone, "ok" | "bad" | "neutral" | "accent"> = { ok: "ok", bad: "bad", off: "neutral", info: "accent" };
+
+export default async function SettingsOverview() {
+  const statuses = await sectionStatuses();
   const login = loginMethods();
 
   return (
-    <Page>
+    <>
       <AutoRefresh seconds={30} />
-      <PageHead title="Settings" intro="Connections, credentials and timing. Changes apply within a few seconds, no restart needed. Passwords and keys are stored encrypted." />
-      <nav aria-label="Settings sections" style={s.row(space.xs)}>
-        {sectionNav.map((n) => (
-          <a key={n.id} href={`#${n.id}`} style={{ display: "inline-flex", alignItems: "center", minHeight: 36, padding: "0 14px", borderRadius: 999, border: `1px solid ${color.border}`, background: color.surface, color: color.text, textDecoration: "none", fontSize: "0.9rem", fontWeight: 600 }}>
-            {n.label}
-          </a>
-        ))}
-      </nav>
-
-      <Panel title="Background jobs" pad={false} id="jobs">
-        <TableWrap>
-          <thead>
-            <tr>
-              <th style={th}>Job</th>
-              <th style={th}>Last run</th>
-              <th style={th}>Result</th>
-              <th style={th}>
-                <span style={s.srOnly}>Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {JOB_NAMES.map((name) => {
-              const def = jobDefs[name];
-              const row = jobRows.get(name);
-              const enabled = def.enabled();
-              const requested = Boolean(row?.requestedAt && (!row.startedAt || row.requestedAt > row.startedAt));
+      {SETTINGS_NAV.filter((g) => g.group).map((g) => (
+        <section key={g.group} style={s.stack(space.sm)} aria-labelledby={`grp-${g.group}`}>
+          <h2 id={`grp-${g.group}`} style={{ ...s.eyebrow, color: color.muted, fontSize: "0.75rem" }}>
+            {g.group}
+          </h2>
+          <div style={s.grid(250, space.md)}>
+            {g.items.map((n) => {
+              const st = statuses[n.key];
               return (
-                <tr key={name}>
-                  <td style={{ ...td, minWidth: 220 }}>
-                    <strong style={{ color: color.ink }}>{def.label}</strong>
-                    <div style={{ ...s.small, fontSize: "0.8rem" }}>{def.description}</div>
-                  </td>
-                  <td style={{ ...td, whiteSpace: "nowrap" }}>
-                    {row?.startedAt ? timeAgo(row.startedAt, now) : "Not yet"}
-                    {row?.durationMs ? <div style={{ ...s.small, fontSize: "0.8rem" }}>took {(row.durationMs / 1000).toFixed(1)}s</div> : null}
-                  </td>
-                  <td style={{ ...td, minWidth: 240 }}>
-                    {!enabled ? (
-                      <>
-                        <Badge>Not configured</Badge>
-                        <div style={{ ...s.small, fontSize: "0.8rem", marginTop: 4 }}>{def.disabledReason}</div>
-                      </>
-                    ) : row?.ok === false ? (
-                      <>
-                        <Badge tone="bad">Failed</Badge>
-                        <div style={{ fontSize: "0.85rem", marginTop: 4, color: color.bad, overflowWrap: "anywhere" }}>{row.message}</div>
-                      </>
-                    ) : row?.ok ? (
-                      <>
-                        <Badge tone="ok">OK</Badge>
-                        <div style={{ ...s.small, fontSize: "0.85rem", marginTop: 4 }}>{row.message}</div>
-                      </>
-                    ) : (
-                      <span style={s.small}>Waiting for first run</span>
-                    )}
-                  </td>
-                  <td style={{ ...td, textAlign: "right" }}>{enabled ? <RunJob name={name} label={def.label} requested={requested} /> : null}</td>
-                </tr>
+                <LiftCard key={n.key} href={n.href}>
+                  <div style={{ ...s.stack(8), height: "100%", boxSizing: "border-box", padding: "16px 18px", background: color.surface, border: `1px solid ${color.border}`, borderRadius: radius.lg }}>
+                    <div style={{ ...s.between(space.sm), flexWrap: "nowrap", alignItems: "flex-start" }}>
+                      <h3 style={{ ...s.h3, fontSize: "1rem" }}>{n.label}</h3>
+                      {st.label ? <Badge tone={badgeTone[st.tone]}>{st.label}</Badge> : null}
+                    </div>
+                    <p style={{ ...s.small, fontSize: "0.85rem" }}>{n.blurb}</p>
+                    {st.summary ? <p style={{ fontSize: "0.85rem", lineHeight: 1.45, color: st.tone === "bad" ? color.bad : color.text, overflowWrap: "anywhere", margin: 0 }}>{st.summary}</p> : null}
+                    <span style={{ ...s.row(4), marginTop: "auto", paddingTop: 4, fontSize: "0.85rem", fontWeight: 650, color: color.accentStrong }}>
+                      {st.tone === "off" ? "Set up" : "Open"} <Icon name="arrowRight" size={15} />
+                    </span>
+                  </div>
+                </LiftCard>
               );
             })}
-          </tbody>
-        </TableWrap>
-      </Panel>
-
-      {(["ad", "unifi"] as const).map((sec) => (
-        <Panel key={sec} title={SECTIONS[sec].title} id={sec}>
-          <div style={s.stack(space.md)}>
-            <p style={s.small}>{SECTIONS[sec].intro}</p>
-            <SettingsSectionForm section={sec} fields={fieldStates(sec)} testLabel="Save and test connection" />
           </div>
-        </Panel>
-      ))}
-
-      <Panel title="SNMP profiles" pad={false} id="snmp">
-        <div style={{ padding: "14px 18px 0" }}>
-          <p style={s.small}>
-            Discovery tries these in order (lowest priority number first) against every device that answers ping and has no profile yet. Use one profile per set of credentials, for example your switches&apos;
-            community, the Sophos firewall&apos;s, and an SNMPv3 user.
-          </p>
-        </div>
-        {profiles.length === 0 ? (
-          <Empty title="No SNMP profiles yet">Without one, devices are only pinged. Add a profile to get uptime, interfaces, traffic and switch-port locations.</Empty>
-        ) : (
-          <TableWrap>
-            <thead>
-              <tr>
-                <th style={th}>Priority</th>
-                <th style={th}>Name</th>
-                <th style={th}>Version</th>
-                <th style={th}>Credentials</th>
-                <th style={th}>Port</th>
-                <th style={th}>
-                  <span style={s.srOnly}>Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {profiles.map((p) => (
-                <tr key={p.id}>
-                  <td style={td}>{p.priority}</td>
-                  <td style={{ ...td, fontWeight: 650, color: color.ink }}>{p.name}</td>
-                  <td style={td}>v{p.version}</td>
-                  <td style={td}>
-                    {p.version === "3"
-                      ? `${p.username} · ${p.authProtocol === "none" ? "no auth" : p.authProtocol.toUpperCase()} · ${p.privProtocol === "none" ? "no privacy" : p.privProtocol.toUpperCase()}`
-                      : `Community ${"•".repeat(Math.min(8, p.community.length))}`}
-                  </td>
-                  <td style={td}>{p.port}</td>
-                  <td style={{ ...td, textAlign: "right" }}>
-                    <DeleteProfile id={p.id} name={p.name} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </TableWrap>
-        )}
-        <div style={{ padding: 18, borderTop: `1px solid ${color.border}` }}>
-          <h3 style={{ ...s.h3, fontSize: "1rem", marginBottom: space.md }}>Add a profile</h3>
-          <AddProfileForm />
-        </div>
-      </Panel>
-
-      {(["network", "monitoring"] as const).map((sec) => (
-        <Panel key={sec} title={SECTIONS[sec].title} id={sec}>
-          <div style={s.stack(space.md)}>
-            <p style={s.small}>{SECTIONS[sec].intro}</p>
-            <SettingsSectionForm section={sec} fields={fieldStates(sec)} />
-          </div>
-        </Panel>
+        </section>
       ))}
 
       <Panel title="Set in the server's .env file">
-        <Facts
-          items={[
-            ["Sign-in", [login.local ? `Local admin (${process.env.ADMIN_USERNAME?.trim() || "admin"})` : null, login.ad ? `Domain accounts${config.ad.loginGroup ? " in the allowed group" : ""}` : null].filter(Boolean).join(" · ") || "None"],
-            ["Database", "Local Postgres container (POSTGRES_PASSWORD)"],
-            ["Background poller", config.pollerEnabled ? "On" : "Off (POLLER_ENABLED=false)"],
-          ]}
-        />
+        <div style={s.stack(space.md)}>
+          <p style={s.small}>These are needed before the portal can start, so they can&apos;t be changed here. Edit .env on the VM and run docker compose up -d.</p>
+          <Facts
+            items={[
+              ["Sign-in", [login.local ? `Local admin (${process.env.ADMIN_USERNAME?.trim() || "admin"})` : null, login.ad ? `Domain accounts${config.ad.loginGroup ? " in the allowed group" : ""}` : null].filter(Boolean).join(" · ") || "None"],
+              ["Database", "Local Postgres container (POSTGRES_PASSWORD)"],
+              ["Background poller", config.pollerEnabled ? "On" : "Off (POLLER_ENABLED=false)"],
+            ]}
+          />
+        </div>
       </Panel>
-    </Page>
+    </>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { Field, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
 import { s, space } from "@/ui/theme";
@@ -18,7 +18,7 @@ export function LoginForm({ domainHint }: { domainHint: string | null }) {
       <Field label="Password" htmlFor="password">
         <Input id="password" name="password" type="password" autoComplete="current-password" />
       </Field>
-      <Button type="submit" disabled={pending} block>
+      <Button type="submit" pending={pending} block>
         {pending ? "Signing in…" : "Sign in"}
       </Button>
     </form>

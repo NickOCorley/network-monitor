@@ -2,6 +2,7 @@ import path from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { db } from "@/db";
 import { config } from "@/lib/config";
+import { loadOui } from "@/lib/oui";
 import { loadSettings } from "@/lib/settings-store";
 import { startScheduler } from "./scheduler";
 
@@ -27,6 +28,8 @@ export async function boot() {
     }
   }
   await loadSettings(true);
+  const vendors = await loadOui().catch(() => 0);
+  console.log(`[boot] vendor list: ${vendors ? `${vendors} IEEE prefixes` : "built-in only until the first download"}`);
   if (config.pollerEnabled) startScheduler();
   else console.log("[boot] POLLER_ENABLED=false: not starting background jobs");
 }

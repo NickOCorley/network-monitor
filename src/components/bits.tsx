@@ -1,9 +1,9 @@
 /** Small server-rendered building blocks shared by the portal pages. Built from theme tokens only. */
-import Link from "next/link";
 import type { CSSProperties, ReactNode } from "react";
 import type { DeviceStatus } from "@/db/schema";
 import { sourceLabels } from "@/lib/format";
 import { Container } from "@/ui/components";
+import { HoverLink, LiftCard, PulseDot } from "./interactive";
 import { color, font, mix, radius, s, shadow, space } from "@/ui/theme";
 
 /** Page wrapper: wide container with consistent top/bottom padding. */
@@ -19,9 +19,13 @@ export function PageHead({ title, intro, actions, back }: { title: ReactNode; in
   return (
     <div style={s.stack(space.sm)}>
       {back ? (
-        <Link href={back.href} style={{ ...s.small, color: color.link, textDecoration: "none", fontWeight: 600 }}>
+        <HoverLink
+          href={back.href}
+          style={{ ...s.small, alignSelf: "flex-start", display: "inline-flex", gap: 6, padding: "4px 10px 4px 8px", marginLeft: -8, borderRadius: radius.pill, color: color.link, textDecoration: "none", fontWeight: 600 }}
+          hoverStyle={{ background: color.accentSoft }}
+        >
           ← {back.label}
-        </Link>
+        </HoverLink>
       ) : null}
       <div style={s.between(space.md)}>
         <h1 style={{ ...s.h2, fontSize: "clamp(1.5rem, 3vw, 2rem)", overflowWrap: "anywhere" }}>{title}</h1>
@@ -72,7 +76,7 @@ export function StatusPill({ status, paused }: { status: DeviceStatus; paused?: 
         whiteSpace: "nowrap",
       }}
     >
-      <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: st.fg }} />
+      {status === "down" && !paused ? <PulseDot tint={st.fg} /> : <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%", background: st.fg }} />}
       {st.label}
     </span>
   );
@@ -94,16 +98,14 @@ export function Sources({ sources }: { sources: string[] }) {
 export function Stat({ label, value, detail, tone, href }: { label: string; value: ReactNode; detail?: ReactNode; tone?: "ok" | "bad" | "warn"; href?: string }) {
   const accent = tone === "ok" ? color.ok : tone === "bad" ? color.bad : tone === "warn" ? color.warn : color.border;
   const body = (
-    <div style={{ ...s.stack(4), padding: "16px 18px", borderRadius: radius.lg, background: color.surface, borderTop: `1px solid ${color.border}`, borderRight: `1px solid ${color.border}`, borderBottom: `1px solid ${color.border}`, borderLeft: `4px solid ${accent}`, boxShadow: shadow.card, height: "100%", boxSizing: "border-box" }}>
+    <div style={{ ...s.stack(4), padding: "16px 18px", borderRadius: radius.lg, background: color.surface, borderTop: `1px solid ${color.border}`, borderRight: `1px solid ${color.border}`, borderBottom: `1px solid ${color.border}`, borderLeft: `4px solid ${accent}`, boxShadow: href ? "none" : shadow.card, height: "100%", boxSizing: "border-box" }}>
       <span style={{ ...s.small, fontWeight: 600 }}>{label}</span>
       <span style={{ fontSize: "1.9rem", fontWeight: 750, color: color.ink, lineHeight: 1.1, fontVariantNumeric: "tabular-nums" }}>{value}</span>
       {detail ? <span style={s.small}>{detail}</span> : null}
     </div>
   );
   return href ? (
-    <Link href={href} style={{ textDecoration: "none", color: "inherit", display: "block" }}>
-      {body}
-    </Link>
+    <LiftCard href={href}>{body}</LiftCard>
   ) : (
     body
   );

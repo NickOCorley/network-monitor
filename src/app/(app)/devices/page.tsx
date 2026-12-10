@@ -5,12 +5,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import { DEVICE_KINDS, devices, subnets } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
-import { Empty, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, rowLink, td, th } from "@/components/bits";
+import { Empty, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { requireUser } from "@/lib/auth";
 import { kindLabels, ms, timeAgo } from "@/lib/format";
 import { ipSortKey } from "@/lib/net";
 import { displayName } from "@/poller/inventory";
-import { Button } from "@/ui/components";
+import { Button, RowLink, HoverRow } from "@/components/interactive";
 import { Input } from "@/ui/form";
 import { Select } from "@/ui/select";
 import { color, s, space } from "@/ui/theme";
@@ -133,14 +133,14 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
             </thead>
             <tbody>
               {rows.map(({ d, uplinkName, uplinkHost, uplinkSys, uplinkIp }) => (
-                <tr key={d.id}>
+                <HoverRow key={d.id}>
                   <td style={td}>
                     <StatusPill status={d.status} paused={!d.monitored} />
                   </td>
                   <td style={{ ...td, minWidth: 180 }}>
-                    <Link href={`/devices/${d.id}`} style={rowLink}>
+                    <RowLink href={`/devices/${d.id}`}>
                       {displayName(d)}
-                    </Link>
+                    </RowLink>
                     {d.hostname && d.hostname !== displayName(d) ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.hostname}</div> : null}
                   </td>
                   <td style={{ ...td, ...mono }}>{d.ip}</td>
@@ -166,7 +166,7 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                   </td>
                   <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{d.status === "up" ? ms(d.latencyMs) : "—"}</td>
                   <td style={{ ...td, whiteSpace: "nowrap" }}>{timeAgo(d.lastSeenAt, now)}</td>
-                </tr>
+                </HoverRow>
               ))}
             </tbody>
           </TableWrap>

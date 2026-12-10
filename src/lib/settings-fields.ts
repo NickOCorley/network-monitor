@@ -3,7 +3,7 @@
  * existing .env keeps working; a value saved in the portal wins. Pure data: safe to import anywhere.
  */
 
-export type SettingType = "text" | "number" | "bool" | "secret";
+export type SettingType = "text" | "number" | "bool" | "secret" | "choice";
 export type SettingSection = "network" | "monitoring" | "ad" | "unifi";
 
 export type SettingField = {
@@ -18,15 +18,21 @@ export type SettingField = {
   max?: number;
   /** Narrow fields share a row with others. */
   wide?: boolean;
+  /** type "choice": the allowed values, shown as selectable cards. */
+  options?: { value: string; label: string; hint?: string }[];
+  /** Only shown while another field in the same section has one of these values (still submitted, so nothing is lost). */
+  showWhen?: { key: string; values: string[] };
+  /** Overrides `hint` while another field has a given value: { key, hints: { value: hint } }. */
+  hintWhen?: { key: string; hints: Record<string, string> };
 };
 
 export const SECTIONS: Record<SettingSection, { title: string; intro: string }> = {
   network: {
     title: "Network and DNS",
-    intro: "Which DNS servers to ask for names, and which ports prove a host is alive when it drops ping.",
+    intro: "Which DNS servers to ask for names, which ports prove a host is alive when it drops ping, and how devices are identified.",
   },
   monitoring: {
-    title: "Monitoring",
+    title: "Checks and history",
     intro: "How often devices are checked and how long history is kept.",
   },
   ad: {
@@ -35,7 +41,7 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
   },
   unifi: {
     title: "UniFi",
-    intro: "Imports APs, switches and gateways from the controller, and matches its clients to known devices. Use an API key, or a local read-only admin.",
+    intro: "Imports APs, switches and gateways from the controller, and records which AP or switch port each client is connected to.",
   },
 };
 
@@ -44,6 +50,8 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "DNS_SERVERS", section: "network", label: "DNS servers", type: "text", default: "", placeholder: "10.0.0.10, 10.0.0.11", hint: "Your domain controllers, comma separated. Empty = the container's resolver.", wide: true },
   { key: "TCP_PROBE_PORTS", section: "network", label: "TCP fallback ports", type: "text", default: "445,3389,22,443,80", hint: "Tried when a host ignores ping. A refused connection still counts as up. Empty = ping only.", wide: true },
   { key: "SCAN_CONCURRENCY", section: "network", label: "Parallel probes", type: "number", default: "64", min: 4, max: 512, hint: "How many addresses are probed at once." },
+  { key: "NETBIOS_LOOKUP", section: "network", label: "Ask hosts for their name and MAC address over NetBIOS (UDP 137). Identifies Windows machines and Hyper-V VMs on any subnet.", type: "bool", default: "true" },
+  { key: "OUI_AUTO_UPDATE", section: "network", label: "Download the IEEE vendor list weekly (needs internet access to standards-oui.ieee.org)", type: "bool", default: "true" },
 
   // Monitoring
   { key: "PING_INTERVAL_SEC", section: "monitoring", label: "Check every (seconds)", type: "number", default: "60", min: 15, max: 3600 },
@@ -67,13 +75,52 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "AD_LOGIN_GROUP", section: "ad", label: "Allowed group (DN)", type: "text", default: "", placeholder: "CN=Network Monitor Users,OU=Groups,DC=corp,DC=example,DC=com", hint: "Nested membership counts. Empty = any enabled domain user.", wide: true },
 
   // UniFi
-  { key: "UNIFI_URL", section: "unifi", label: "Controller URL", type: "text", default: "", placeholder: "https://10.0.0.1", hint: "UniFi OS console: https://<ip>. Self-hosted controller: https://<ip>:8443.", wide: true },
-  { key: "UNIFI_API_KEY", section: "unifi", label: "API key", type: "secret", default: "", hint: "UniFi OS: Network → Settings → Control Plane → Integrations.", wide: true },
-  { key: "UNIFI_USERNAME", section: "unifi", label: "Or: local admin user", type: "text", default: "", hint: "Used when there's no API key. Adds switch-port locations for wired clients." },
-  { key: "UNIFI_PASSWORD", section: "unifi", label: "Local admin password", type: "secret", default: "" },
-  { key: "UNIFI_SITE", section: "unifi", label: "Site", type: "text", default: "default" },
+  {
+    key: "UNIFI_CONTROLLER",
+    section: "unifi",
+    label: "What runs your UniFi controller?",
+    type: "choice",
+    default: "auto",
+    wide: true,
+    options: [
+      { value: "classic", label: "Self-hosted Network Application", hint: "The UniFi Controller software installed on Windows, Linux or Docker." },
+      { value: "unifi-os", label: "UniFi OS console", hint: "Dream Machine, Cloud Gateway, Cloud Key Gen2+ or UniFi OS Server." },
+      { value: "auto", label: "Not sure", hint: "Detect it from the controller's address." },
+    ],
+  },
+  {
+    key: "UNIFI_URL",
+    section: "unifi",
+    label: "Controller address",
+    type: "text",
+    default: "",
+    placeholder: "https://10.0.0.5:8443",
+    hint: "Self-hosted: https://<server>:8443. UniFi OS: https://<console IP>.",
+    hintWhen: { key: "UNIFI_CONTROLLER", hints: { classic: "The address you open the controller at, usually https://<server>:8443.", "unifi-os": "The console's address, like https://10.0.0.1 (no port)." } },
+    wide: true,
+  },
+  {
+    key: "UNIFI_USERNAME",
+    section: "unifi",
+    label: "Local admin username",
+    type: "text",
+    default: "",
+    hint: "A local account, not a UI.com cloud login, and without two-factor. The View Only role is enough.",
+  },
+  { key: "UNIFI_PASSWORD", section: "unifi", label: "Password", type: "secret", default: "" },
+  {
+    key: "UNIFI_API_KEY",
+    section: "unifi",
+    label: "Or: API key",
+    type: "secret",
+    default: "",
+    hint: "UniFi OS only (Network 9+): Settings → Control Plane → Integrations. Gives less detail than a login: no switch-port locations.",
+    showWhen: { key: "UNIFI_CONTROLLER", values: ["unifi-os", "auto"] },
+    wide: true,
+  },
+  { key: "UNIFI_SITE", section: "unifi", label: "Site ID", type: "text", default: "default", hint: "From the controller's address bar: …/manage/site/default/… Not the display name." },
   { key: "UNIFI_INTERVAL_MIN", section: "unifi", label: "Sync every (minutes)", type: "number", default: "10", min: 1, max: 1440 },
-  { key: "UNIFI_VERIFY_TLS", section: "unifi", label: "Verify the controller's TLS certificate (off for self-signed)", type: "bool", default: "false" },
+  { key: "UNIFI_VERIFY_TLS", section: "unifi", label: "Verify the controller's TLS certificate (leave off for the self-signed certificate it ships with)", type: "bool", default: "false" },
 ];
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((f) => [f.key, f]));

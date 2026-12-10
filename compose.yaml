@@ -33,6 +33,8 @@ services:
         required: true
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-netmon}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-netmon}
+      # PORT in .env picks the port on the VM (above). Inside the container the app always uses 8080.
+      PORT: "8080"
     depends_on:
       db:
         condition: service_healthy

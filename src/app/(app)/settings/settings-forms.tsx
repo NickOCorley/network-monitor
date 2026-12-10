@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { addSnmpProfile, deleteSnmpProfile, runJobNow, type FormState } from "@/app/(app)/actions";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { useConfirm } from "@/ui/dialog";
 import { Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -19,7 +19,7 @@ export function RunJob({ name, label, requested }: { name: string; label: string
     <Button
       variant="secondary"
       style={small}
-      disabled={pending || requested}
+      pending={pending || requested}
       onClick={() =>
         start(async () => {
           await runJobNow(name);
@@ -40,7 +40,7 @@ export function DeleteProfile({ id, name }: { id: number; name: string }) {
       <Button
         variant="ghost"
         style={small}
-        disabled={pending}
+        pending={pending}
         aria-label={`Delete profile ${name}`}
         onClick={async () => {
           const ok = await confirm({
@@ -160,7 +160,7 @@ export function AddProfileForm() {
         </Field>
       </FormGrid>
       <div>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" pending={pending}>
           {pending ? "Saving…" : "Save profile"}
         </Button>
       </div>

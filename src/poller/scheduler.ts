@@ -8,11 +8,13 @@ import { db } from "@/db";
 import { jobs } from "@/db/schema";
 import { JOB_NAMES, jobDefs, type JobName } from "@/lib/job-defs";
 import { loadSettings } from "@/lib/settings-store";
-import { adSync, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
+import { adSync, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
 
 const runners: Record<JobName, () => Promise<string | null>> = {
   ping: pingAll,
   scan: scanDueSubnets,
+  identify: () => identifyDevices(),
+  oui: ouiUpdate,
   "snmp-discover": snmpDiscover,
   "snmp-poll": snmpPoll,
   "snmp-tables": snmpTables,

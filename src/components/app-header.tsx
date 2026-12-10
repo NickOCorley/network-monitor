@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { signOut } from "@/app/(app)/actions";
 import type { User } from "@/lib/auth";
-import { buttonStyle, Container, ShowAbove, ShowBelow } from "@/ui/components";
+import { Container, ShowAbove, ShowBelow } from "@/ui/components";
+import { Button } from "./interactive";
 import { MobileNav } from "@/ui/mobile-nav";
-import { breakpoint, color, s, space, z } from "@/ui/theme";
+import { breakpoint, color, mix, s, space, z } from "@/ui/theme";
 import { Logo } from "./logo";
 import { NavLinks } from "./nav-links";
 
@@ -26,9 +27,9 @@ function Brand() {
 function SignOut({ compact }: { compact?: boolean }) {
   return (
     <form action={signOut}>
-      <button type="submit" style={buttonStyle("ghost", { minHeight: 40, padding: compact ? "8px 12px" : "8px 16px", fontSize: "0.95rem" })}>
+      <Button type="submit" variant="ghost" style={{ minHeight: 40, padding: compact ? "8px 12px" : "8px 16px", fontSize: "0.95rem" }}>
         Sign out
-      </button>
+      </Button>
     </form>
   );
 }
@@ -36,7 +37,7 @@ function SignOut({ compact }: { compact?: boolean }) {
 /** Standard header: sticky; full nav above `breakpoint.nav`, brand + menu button below it. */
 export function AppHeader({ user }: { user: User }) {
   return (
-    <header style={{ position: "sticky", top: 0, zIndex: z.header, borderBottom: `1px solid ${color.border}`, background: color.surface }}>
+    <header style={{ position: "sticky", top: 0, zIndex: z.header, borderBottom: `1px solid ${color.border}`, background: mix(color.surface, 82), backdropFilter: "saturate(180%) blur(12px)", WebkitBackdropFilter: "saturate(180%) blur(12px)" }}>
       <Container style={{ ...s.between(space.md), flexWrap: "nowrap", minHeight: 64, maxWidth: 1440 }}>
         <Brand />
 

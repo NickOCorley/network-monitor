@@ -6,7 +6,7 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { Page, PageHead, Panel } from "@/components/bits";
 import { EventList } from "@/components/event-list";
 import { requireUser } from "@/lib/auth";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { Select } from "@/ui/select";
 import { s, space } from "@/ui/theme";
 

@@ -1,7 +1,7 @@
 /** Background job names, labels and how often they run. Shared by the scheduler and the portal. */
 import { config } from "./config";
 
-export const JOB_NAMES = ["ping", "scan", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "prune"] as const;
+export const JOB_NAMES = ["ping", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -21,6 +21,21 @@ export const jobDefs: Record<JobName, JobDef> = {
     // Checks every 30s which subnets are due; each subnet has its own interval.
     intervalMs: () => 30_000,
     enabled: () => true,
+  },
+  identify: {
+    name: "identify",
+    label: "Device identification",
+    description: "Finds MAC addresses (ARP, NetBIOS), looks up the vendor and guesses the device type.",
+    intervalMs: () => 30 * 60_000,
+    enabled: () => true,
+  },
+  oui: {
+    name: "oui",
+    label: "Vendor list update",
+    description: "Downloads the IEEE MAC vendor registry (standards-oui.ieee.org) once a week.",
+    intervalMs: () => 7 * 24 * 60 * 60_000,
+    enabled: () => config.ouiAutoUpdate,
+    disabledReason: "Turned off in Settings → Network and DNS. The built-in list of common vendors is used instead.",
   },
   "snmp-discover": {
     name: "snmp-discover",
@@ -49,7 +64,7 @@ export const jobDefs: Record<JobName, JobDef> = {
     description: "Imports APs, switches and gateways from the UniFi controller and matches clients to devices.",
     intervalMs: () => config.unifi.intervalMin * 60_000,
     enabled: () => config.unifi.configured,
-    disabledReason: "Add the controller URL and an API key (or a local admin login) under UniFi below.",
+    disabledReason: "Add the controller address and a local admin login in Settings → UniFi.",
   },
   ad: {
     name: "ad",
@@ -57,7 +72,7 @@ export const jobDefs: Record<JobName, JobDef> = {
     description: "Imports enabled computer accounts and resolves them in DNS.",
     intervalMs: () => config.ad.intervalMin * 60_000,
     enabled: () => config.ad.configured,
-    disabledReason: "Add the server URL, bind user, password and search base under Active Directory below.",
+    disabledReason: "Add the server URL, bind user, password and search base in Settings → Active Directory.",
   },
   prune: {
     name: "prune",

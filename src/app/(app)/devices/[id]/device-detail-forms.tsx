@@ -4,7 +4,7 @@ import { useActionState, useEffect, useTransition } from "react";
 import { deleteDevice, updateDevice, type FormState } from "@/app/(app)/actions";
 import { DEVICE_KINDS } from "@/lib/kinds";
 import { kindLabels } from "@/lib/format";
-import { Button } from "@/ui/components";
+import { Button } from "@/components/interactive";
 import { useConfirm } from "@/ui/dialog";
 import { Checkbox, Field, FormGrid, Input, TextArea } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -46,7 +46,7 @@ export function EditDevice({ device, profiles, placeholderName }: { device: Devi
       </Field>
       <Checkbox name="monitored" defaultChecked={device.monitored} label="Monitor this device (check it every minute and flag it on the dashboard when it stops answering)" />
       <div>
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" pending={pending}>
           {pending ? "Saving…" : "Save changes"}
         </Button>
       </div>
@@ -61,7 +61,7 @@ export function DeleteDevice({ id, name }: { id: number; name: string }) {
     <>
       <Button
         variant="secondary"
-        disabled={pending}
+        pending={pending}
         onClick={async () => {
           const ok = await confirm({
             title: `Delete ${name}?`,

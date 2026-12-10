@@ -39,6 +39,26 @@ export function inferKind(d: { mac?: string | null; sysDescr?: string | null; os
   if (virtual) return "vm";
   if (/linux/.test(descr)) return "server";
   if (vendor.includes("ubiquiti")) return null; // could be an AP, switch or gateway: let UniFi decide
+  return kindFromVendor(vendor);
+}
+
+/**
+ * Best guess from the vendor alone, for devices nothing else describes. Only vendors that make one
+ * kind of thing: Dell, HP, Lenovo, Intel, Apple and Samsung could be anything, so they return null.
+ */
+const VENDOR_KINDS: [RegExp, DeviceKind][] = [
+  [/sophos|fortinet|palo alto|sonicwall|watchguard|check point|barracuda|netgate/, "firewall"],
+  [/synology|qnap|netapp|nimble|pure storage|buffalo|western digital|seagate|drobo|asustor|terramaster/, "storage"],
+  [/brother|lexmark|kyocera|ricoh|xerox|epson|canon|zebra|konica|sharp|toshiba tec|oki data/, "printer"],
+  [/polycom|yealink|grandstream|snom|avaya|mitel|cisco spa|fanvil|poly\b/, "phone"],
+  [/cisco|aruba|juniper|netgear|tp-link|tplink|d-link|mikrotik|ruckus|extreme networks|allied telesis|zyxel|edgecore|brocade|arista|meraki/, "switch"],
+  [/espressif|tuya|shelly|sonoff|itead|raspberry pi|hikvision|dahua|axis communications|amcrest|reolink|ring\b|nest labs|google|amazon|sonos|roku|philips lighting|signify|lutron|ecobee|wyze|particle|arduino|texas instruments|silicon labs|nordic semi/, "iot"],
+  [/american power conversion|apc\b|schneider|eaton|cyberpower|vertiv|liebert|tripp lite/, "iot"],
+];
+
+function kindFromVendor(vendor: string): DeviceKind | null {
+  if (!vendor) return null;
+  for (const [re, kind] of VENDOR_KINDS) if (re.test(vendor)) return kind;
   return null;
 }
 
@@ -67,7 +87,7 @@ type Patch = Partial<Omit<typeof devices.$inferInsert, "id" | "ip" | "sources">>
  * Creates or enriches the device at `ip`. Fields in `fill` only fill blanks; fields in `set` always
  * overwrite (for data the source owns, like AD's OS or UniFi's firmware). Returns the device id.
  */
-export async function upsertDevice(ip: string, source: DeviceSource, data: { fill?: Patch; set?: Patch; up?: boolean; latencyMs?: number | null }): Promise<{ id: number; created: boolean }> {
+export async function upsertDevice(ip: string, source: DeviceSource, data: { fill?: Patch; set?: Patch; up?: boolean; latencyMs?: number | null; /** false: enrich an existing device without listing `source` on it. */ addSource?: boolean }): Promise<{ id: number; created: boolean }> {
   const now = new Date();
   const fill = { ...data.fill };
   const set = { ...data.set };
@@ -136,7 +156,7 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     await logEvent({ deviceId: existing.id, label: displayName(existing), type: "changed", severity: "warn", message: `MAC address changed from ${existing.mac} to ${update.mac} (reported by ${sourceLabel[source]})` });
   }
 
-  const hasSource = existing.sources.includes(source);
+  const hasSource = existing.sources.includes(source) || data.addSource === false;
   if (Object.keys(update).length === 0 && hasSource) return { id: existing.id, created: false };
   await db()
     .update(devices)

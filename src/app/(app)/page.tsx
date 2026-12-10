@@ -2,7 +2,7 @@ import Link from "next/link";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, events, jobs, subnets } from "@/db/schema";
-import { Empty, Page, PageHead, Panel, Stat, StatusPill, TableWrap, mono, rowLink, td, th } from "@/components/bits";
+import { Empty, Page, PageHead, Panel, Stat, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { EventList } from "@/components/event-list";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { requireUser } from "@/lib/auth";
@@ -10,7 +10,8 @@ import { kindLabels, timeAgo } from "@/lib/format";
 import { jobDefs, JOB_NAMES } from "@/lib/job-defs";
 import { ipSortKey } from "@/lib/net";
 import { displayName } from "@/poller/inventory";
-import { Badge, Button } from "@/ui/components";
+import { Badge } from "@/ui/components";
+import { Button, RowLink, HoverRow } from "@/components/interactive";
 import { Notice } from "@/ui/notice";
 import { color, s, space } from "@/ui/theme";
 
@@ -65,7 +66,7 @@ export default async function Dashboard() {
             <Link href="/subnets" style={s.link}>
               Subnets
             </Link>{" "}
-            page, or connect Active Directory and UniFi in the server&apos;s .env file. Devices appear here as they&apos;re found.
+            page, or connect Active Directory and UniFi under Settings. Devices appear here as they&apos;re found.
           </Empty>
         </Panel>
       ) : null}
@@ -82,7 +83,7 @@ export default async function Dashboard() {
           tone="warn"
           title="A background job is failing"
           action={
-            <Link href="/settings" style={s.link}>
+            <Link href="/settings/jobs" style={s.link}>
               See details
             </Link>
           }
@@ -106,16 +107,16 @@ export default async function Dashboard() {
               </thead>
               <tbody>
                 {downList.map((d) => (
-                  <tr key={d.id}>
+                  <HoverRow key={d.id}>
                     <td style={td}>
-                      <Link href={`/devices/${d.id}`} style={rowLink}>
+                      <RowLink href={`/devices/${d.id}`}>
                         {displayName(d)}
-                      </Link>
+                      </RowLink>
                       <div style={s.small}>{kindLabels[d.kind]}</div>
                     </td>
                     <td style={{ ...td, ...mono }}>{d.ip}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }}>{timeAgo(d.statusChangedAt, now)}</td>
-                  </tr>
+                  </HoverRow>
                 ))}
               </tbody>
             </TableWrap>
@@ -160,18 +161,18 @@ export default async function Dashboard() {
               </thead>
               <tbody>
                 {subnetRows.map(({ s: sn, total, up }) => (
-                  <tr key={sn.id}>
+                  <HoverRow key={sn.id}>
                     <td style={td}>
-                      <Link href={`/devices?subnet=${sn.id}`} style={{ ...rowLink, ...mono }}>
+                      <RowLink href={`/devices?subnet=${sn.id}`} style={{ ...mono }}>
                         {sn.cidr}
-                      </Link>
+                      </RowLink>
                       {sn.name ? <div style={s.small}>{sn.name}</div> : null}
                     </td>
                     <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>
                       {up} / {total}
                     </td>
                     <td style={{ ...td, whiteSpace: "nowrap" }}>{sn.scanEnabled ? timeAgo(sn.lastScanAt, now) : "Paused"}</td>
-                  </tr>
+                  </HoverRow>
                 ))}
               </tbody>
             </TableWrap>
@@ -185,14 +186,14 @@ export default async function Dashboard() {
             <TableWrap>
               <tbody>
                 {kinds.map((k) => (
-                  <tr key={k.kind}>
+                  <HoverRow key={k.kind}>
                     <td style={td}>
-                      <Link href={`/devices?kind=${k.kind}`} style={rowLink}>
+                      <RowLink href={`/devices?kind=${k.kind}`}>
                         {kindLabels[k.kind] ?? k.kind}
-                      </Link>
+                      </RowLink>
                     </td>
                     <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{k.n}</td>
-                  </tr>
+                  </HoverRow>
                 ))}
               </tbody>
             </TableWrap>

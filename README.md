@@ -13,9 +13,11 @@ container, and nothing calls out to the internet.
 | **Active Directory** | Imports enabled computer accounts (servers by default) over LDAP(S), resolves them in DNS, and records OS and last logon. Servers you add to the domain show up on their own. Ones you delete or disable are flagged. Optional portal sign-in with domain accounts, limited to a group. |
 | **SNMP** | You add credential profiles (v1/v2c/v3). Discovery tries them on every device. Devices that answer get system info and uptime (reboots are logged), interfaces with in/out traffic charts, and for switches the MAC table, so each device shows the switch port it's plugged into. Router/firewall ARP tables fill in MACs across subnets. Good for the Sophos firewall and the managed switches. |
 | **UniFi** | Imports APs, switches and gateways (model, firmware, state, client count) from the controller. Clients are matched to known devices to fill in MACs, names and which AP or switch port they're on. |
+| **Identification** | Finds each device's MAC address (NetBIOS for Windows hosts and Hyper-V VMs on any subnet, the router's ARP table over SNMP, UniFi, or the VM's own ARP table with `compose.lan.yaml`), names the vendor from the IEEE registry (downloaded weekly, 54,000+ prefixes), and guesses the type from it: Hyper-V/VMware → VM, Synology/QNAP → storage, Brother/Ricoh → printer, Espressif/Hikvision → IoT, and so on. Randomized phone MACs are labeled as such. |
 | **Inventory hygiene** | Every device shows which sources found it. There's a "not seen in 14+ days" filter, a one-click cleanup, and an optional `AUTO_REMOVE_DAYS`. |
 
-Hyper-V VMs are recognized by their MAC prefix (00:15:5D) and show as *Virtual machine*.
+Hyper-V VMs are recognized by their MAC prefix (00:15:5D) and show as *Virtual machine*. A device
+type you set by hand is never overwritten.
 
 ## Deploy on the Ubuntu VM
 
@@ -57,6 +59,23 @@ from the VM's IP:
   SNMP on the interface the VM reaches, and add the VM as an SNMP manager.
 - **LDAPS 636** (or LDAP 389) and **DNS 53** to the domain controllers.
 - **HTTPS 443** (UniFi OS) or **8443** (self-hosted controller) to the UniFi controller.
+- **UDP 137** (NetBIOS) to Windows hosts, for their MAC address and name. Windows answers where
+  *File and Printer Sharing* is allowed, which is usual on domain networks.
+- **HTTPS 443** out to `standards-oui.ieee.org`, once a week, for the vendor list. Without it the
+  built-in list of common vendors is used. It can be turned off under Settings → Network and DNS.
+
+#### MAC addresses on the VM's own subnets
+
+Behind Docker's NAT the container can't see MAC addresses directly. Windows hosts still report
+theirs over NetBIOS, and SNMP on the router covers every subnet it routes. To also read the VM's own
+ARP table (Linux servers, printers, cameras and other gear on the same subnets as the VM), run the
+portal on the host network by adding this line to `.env`, then `docker compose up -d`:
+
+```bash
+COMPOSE_FILE=compose.yaml:compose.lan.yaml
+```
+
+The portal stays on port 8080 and Postgres is published on 127.0.0.1 only.
 
 On Windows servers, ping is blocked by default. The TCP fallback still sees them as up when 445 or
 3389 answers. To get real ping times, enable the *File and Printer Sharing (Echo Request - ICMPv4-In)*
@@ -67,9 +86,12 @@ firewall rule through Group Policy.
 - **AD:** a plain domain user (`svc-netmon`) is enough to read computer objects. For portal sign-in,
   create a group (e.g. *Network Monitor Users*), tick *Let domain users sign in* under Settings → Active
   Directory, and enter the group's DN.
-- **UniFi:** on a UniFi OS console, create an API key under *Settings → Control Plane → Integrations*.
-  Or create a local, read-only admin and enter it under Settings → UniFi. That works on
-  self-hosted controllers too and gives switch-port locations for wired clients.
+- **UniFi:** create a local admin with the *View Only* role: a local account, not a UI.com cloud
+  login, and without two-factor. Under Settings → UniFi, pick what runs the controller. For the
+  self-hosted Network Application (the Windows/Linux controller software), the address is usually
+  `https://<server>:8443`, and the site ID is the part after `/manage/site/` in the controller's
+  address bar (`default` unless you've added sites). UniFi OS consoles also accept an API key
+  (*Settings → Control Plane → Integrations*), but a login gives more detail.
 - **SNMP:** a read-only v2c community, or better, a v3 user with SHA + AES. Restrict it to the VM's IP on each device.
 
 ### Backups
@@ -93,7 +115,13 @@ docker compose exec db pg_dump -U netmon netmon | gzip > netmon-$(date +%F).sql.
 - **Poller** (`src/poller/`) runs inside the same Node process, started from `instrumentation.ts`:
   `scheduler.ts` ticks every 5 s and runs whatever is due, or whatever was requested with *Run now*.
   `jobs.ts` holds the jobs. `inventory.ts` is the single place devices are created and merged.
-  Clients: `probe.ts` (ping + TCP), `snmp.ts` (net-snmp), `unifi.ts`, `ad.ts` (ldapts), `dns.ts`.
+  Clients: `probe.ts` (ping + TCP), `snmp.ts` (net-snmp), `unifi.ts`, `ad.ts` (ldapts), `dns.ts`,
+  `netbios.ts` (NBSTAT), `arp.ts` (/proc/net/arp).
+- **Vendor lookup:** `src/lib/oui.ts` keeps the IEEE registry (MA-L, MA-M, MA-S) in the
+  `oui_vendors` table and in memory. `vendorFromMac` in `src/lib/net.ts` checks a short curated list
+  first (it says "Hyper-V" where IEEE says "Microsoft"), then the registry.
+- **UI motion:** the design system has no stylesheets, so hover and press states live in
+  `src/components/interactive.tsx` (pointer state + CSS transitions, off for reduced-motion users).
 - Ping runs busybox `ping` as the non-root user through unprivileged ICMP sockets, which Docker
   allows by default. No extra capabilities are needed.
 - Health check: `GET /api/oz/health` (includes a database check).

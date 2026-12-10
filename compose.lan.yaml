@@ -1,0 +1,25 @@
+# Optional: run the portal on the VM's own network instead of behind Docker's NAT.
+#
+# Why: the monitor can then read the VM's ARP table, which gives the MAC address (and so the vendor and
+# a device-type guess) of every host on the VM's own subnets, not only the Windows hosts that answer
+# NetBIOS. Hosts on other subnets still need SNMP on the router/firewall, UniFi, or NetBIOS.
+#
+# Use it by adding this line to .env, then `docker compose up -d`:
+#   COMPOSE_FILE=compose.yaml:compose.lan.yaml
+#
+# The portal then listens on the VM's port ${PORT:-8080} directly, and Postgres is published on
+# 127.0.0.1 only (DB_PORT, default 5432), so it's still unreachable from the network.
+
+services:
+  db:
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+
+  web:
+    network_mode: host
+    ports: !reset []
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-netmon}:${POSTGRES_PASSWORD}@127.0.0.1:${DB_PORT:-5432}/${POSTGRES_DB:-netmon}
+      PORT: "${PORT:-8080}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/api/oz/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]

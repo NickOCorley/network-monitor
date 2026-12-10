@@ -200,14 +200,14 @@ export async function addSnmpProfile(_: FormState, fd: FormData): Promise<FormSt
   // New credentials: let every device without SNMP try again.
   await db().update(devices).set({ snmpTriedAt: null }).where(isNull(devices.snmpProfileId));
   await requestJob("snmp-discover");
-  revalidatePath("/settings");
+  revalidatePath("/settings", "layout");
   return { ok: `Profile “${name}” saved.${tested} Discovery runs within a few seconds.` };
 }
 
 export async function deleteSnmpProfile(id: number) {
   await requireUser();
   await db().delete(snmpProfiles).where(eq(snmpProfiles.id, id));
-  revalidatePath("/settings");
+  revalidatePath("/settings", "layout");
 }
 
 /* ------------------------------ Jobs ------------------------------ */
@@ -223,7 +223,7 @@ export async function runJobNow(name: string) {
   await requireUser();
   if (!JOB_NAMES.includes(name as JobName)) return;
   await requestJob(name as JobName);
-  revalidatePath("/settings");
+  revalidatePath("/settings", "layout");
 }
 
 /* ------------------------------ Session ------------------------------ */
@@ -246,6 +246,7 @@ function validateSetting(key: string, value: string): string | null {
     if (f.min !== undefined && n < f.min) return `At least ${f.min}.`;
     if (f.max !== undefined && n > f.max) return `At most ${f.max}.`;
   }
+  if (f.type === "choice" && !f.options?.some((o) => o.value === value)) return "Pick one of the options.";
   switch (key) {
     case "DNS_SERVERS":
       if (!IPV4_LIST.test(value) || !value.split(/[,\s]+/).filter(Boolean).every(isIPv4)) return "Enter IPv4 addresses separated by commas.";
@@ -257,7 +258,7 @@ function validateSetting(key: string, value: string): string | null {
       if (!/^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Start with ldaps:// or ldap://, like ldaps://dc01.corp.example.com:636.";
       break;
     case "UNIFI_URL":
-      if (!/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Start with https://, like https://10.0.0.1 or https://unifi.local:8443.";
+      if (!/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Start with https://, like https://10.0.0.5:8443 (self-hosted) or https://10.0.0.1 (UniFi OS).";
       break;
     case "AD_BASE_DN":
     case "AD_LOGIN_GROUP":
@@ -301,7 +302,7 @@ export async function saveSettingsSection(section: SettingSection, _: FormState,
   if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields. Nothing was saved.", fieldErrors, values };
 
   await saveSettings(updates);
-  revalidatePath("/settings");
+  revalidatePath("/settings", "layout");
 
   const testing = fd.get("intent") === "test";
   if (section === "ad" || section === "unifi") {

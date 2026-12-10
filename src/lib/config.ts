@@ -59,6 +59,14 @@ export const config = {
       .map(Number)
       .filter((p) => Number.isInteger(p) && p > 0 && p < 65536);
   },
+  /** Ask hosts for their name and MAC over NetBIOS (UDP 137). */
+  get netbiosLookup() {
+    return bool("NETBIOS_LOOKUP", true);
+  },
+  /** Download the IEEE MAC vendor registry weekly. */
+  get ouiAutoUpdate() {
+    return bool("OUI_AUTO_UPDATE", true);
+  },
   get scanConcurrency() {
     return Math.max(4, num("SCAN_CONCURRENCY", 64));
   },
@@ -67,8 +75,14 @@ export const config = {
     get url() {
       return str("UNIFI_URL").replace(/\/+$/, "");
     },
+    /** "classic" (self-hosted Network Application), "unifi-os" (console) or "auto" (detect). */
+    get controller(): "classic" | "unifi-os" | "auto" {
+      const v = str("UNIFI_CONTROLLER", "auto");
+      return v === "classic" || v === "unifi-os" ? v : "auto";
+    },
+    /** Self-hosted controllers have no API keys, so a leftover key is ignored there. */
     get apiKey() {
-      return str("UNIFI_API_KEY");
+      return this.controller === "classic" ? "" : str("UNIFI_API_KEY");
     },
     get username() {
       return str("UNIFI_USERNAME");

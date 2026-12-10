@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { HoverLink } from "./interactive";
 import { usePathname } from "next/navigation";
 import { isActive, type NavItem } from "@/ui/mobile-nav";
 import { color, radius, s, space } from "@/ui/theme";
@@ -13,7 +13,7 @@ export function NavLinks({ items }: { items: readonly NavItem[] }) {
       {items.map((item) => {
         const active = isActive(item.href, pathname);
         return (
-          <Link
+          <HoverLink
             key={item.href}
             href={item.href}
             aria-current={active ? "page" : undefined}
@@ -29,9 +29,10 @@ export function NavLinks({ items }: { items: readonly NavItem[] }) {
               fontWeight: active ? 700 : 550,
               whiteSpace: "nowrap",
             }}
+            hoverStyle={active ? { background: color.accentSoft } : { background: color.sunken, color: color.ink }}
           >
             {item.label}
-          </Link>
+          </HoverLink>
         );
       })}
     </nav>

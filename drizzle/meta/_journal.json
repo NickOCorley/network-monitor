@@ -15,6 +15,13 @@
       "when": 1796925189707,
       "tag": "0001_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796926588628,
+      "tag": "0002_oui_vendors",
+      "breakpoints": true
     }
   ]
 }
