@@ -7,6 +7,7 @@ import { db } from "@/db";
 import { devices, events, interfaces, snmpProfiles, subnets } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Empty, Facts, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
+import { KindLabel, KindTile } from "@/components/device-icon";
 import { RowLink, HoverRow } from "@/components/interactive";
 import { EventList } from "@/components/event-list";
 import { TimeChart } from "@/components/time-chart";
@@ -86,6 +87,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         back={{ href: "/devices", label: "All devices" }}
         title={
           <span style={{ ...s.row(space.sm) }}>
+            <KindTile kind={d.kind} size={44} tone={d.monitored && d.status === "down" ? "bad" : undefined} />
             {name} <StatusPill status={d.status} paused={!d.monitored} />
           </span>
         }
@@ -107,7 +109,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               ["Host name", d.hostname],
               ["MAC address", d.mac ? <span key="mac" style={mono}>{d.mac}</span> : null],
               ["Vendor", d.vendor],
-              ["Type", <>{kindLabels[d.kind]}{d.kindLocked ? " (set by hand)" : ""}</>],
+              ["Type", <KindLabel key="type" kind={d.kind} size={24} sub={d.kindLocked ? "Set by hand" : null} />],
               ["Operating system", d.os],
               ["Model", d.model],
               ["Firmware", d.firmware],

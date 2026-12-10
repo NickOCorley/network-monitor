@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { kindLabels } from "@/lib/format";
 import type { MapNode, MapStatus } from "@/lib/topology";
 import { Input } from "@/ui/form";
+import { KindIcon } from "./device-icon";
 import { color, mix, radius, s, shadow, space } from "@/ui/theme";
 
 const NODE_W = 212;
@@ -22,34 +23,6 @@ const V_GAP = 50;
 const INDENT = 20;
 const ROOT_GAP = 64;
 const PAD = 24;
-
-/* ------------------------------ Icons ------------------------------ */
-
-const KIND_PATHS: Record<string, string> = {
-  firewall: "M3 5h18v14H3zM3 10h18M3 15h18M9 5v5M15 10v5M9 15v4",
-  router: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM7 12h10M12 7v10M15 9l2 3-2 3M9 9l-2 3 2 3",
-  switch: "M3 8h18v8H3zM7 12h.01M10 12h.01M13 12h.01M16 12h.01",
-  ap: "M4.5 9.5a11 11 0 0 1 15 0M7.5 13a6.5 6.5 0 0 1 9 0M12 17h.01",
-  server: "M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01",
-  hypervisor: "M4 3h16v18H4zM4 9h16M4 15h16M8 6h.01M8 12h.01M8 18h.01",
-  vm: "M5 5h14v14H5zM9 9h6v6H9z",
-  workstation: "M3 4h18v12H3zM8 20h8M12 16v4",
-  storage: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
-  printer: "M6 9V3h12v6M6 18H4v-7h16v7h-2M6 14h12v7H6z",
-  phone: "M8 3h8v18H8zM11 18h2",
-  iot: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
-  unknown: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7M12 17h.01",
-  subnet: "M12 3v5M4 13v-3h16v3M2 13h5v5H2zM9.5 13h5v5h-5zM17 13h5v5h-5zM9 3h6v5H9z",
-  group: "M3 6h7l2 2h9v11H3z",
-};
-
-function KindIcon({ kind, size = 18 }: { kind: string; size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "block", flex: "none" }}>
-      <path d={KIND_PATHS[kind] ?? KIND_PATHS.unknown} />
-    </svg>
-  );
-}
 
 const STATUS: Record<MapStatus, { label: string; fg: string }> = {
   up: { label: "Up", fg: color.ok },

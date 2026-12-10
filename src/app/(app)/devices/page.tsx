@@ -11,6 +11,7 @@ import { kindLabels, ms, timeAgo } from "@/lib/format";
 import { ipSortKey } from "@/lib/net";
 import { displayName } from "@/poller/inventory";
 import { Button, RowLink, HoverRow } from "@/components/interactive";
+import { KindLabel } from "@/components/device-icon";
 import { Input } from "@/ui/form";
 import { Select } from "@/ui/select";
 import { color, s, space } from "@/ui/theme";
@@ -157,9 +158,8 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                     <div style={mono}>{d.ip}</div>
                     {d.mac ? <div style={{ ...mono, fontSize: "0.76rem", color: color.muted }}>{d.mac}</div> : null}
                   </td>
-                  <td style={{ ...td, minWidth: 130 }}>
-                    <div style={{ whiteSpace: "nowrap" }}>{kindLabels[d.kind]}</div>
-                    {d.vendor ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.vendor}</div> : null}
+                  <td style={{ ...td, minWidth: 170 }}>
+                    <KindLabel kind={d.kind} sub={d.vendor} />
                   </td>
                   <td style={{ ...td, fontSize: "0.86rem" }}>
                     {d.uplinkDeviceId && uplinkIp ? (
