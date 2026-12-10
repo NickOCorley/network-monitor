@@ -68,57 +68,112 @@ export type ColorTokens = {
   scrim: string;
 };
 
-export const color = {
-  ink: "#0f172a",
-  text: "#1e293b",
-  muted: "#5b6b80",
-  faint: "#7e8b9d",
-  border: "#e2e8f0",
-  borderStrong: "#7f8da1",
+/**
+ * Light and dark palettes. Hex, so contrast can be checked per mode (every text pair is AA in both).
+ * `color` below is what components use: each token is `light-dark(<light>, <dark>)`, which the
+ * browser resolves from the page's `color-scheme` (set on <html> from the theme switcher). Pure
+ * inline CSS: no stylesheet or media query, and the server HTML is already right for either mode.
+ */
+export const light = {
+  ink: "#0b1020",
+  text: "#1f2937",
+  muted: "#5b6478",
+  faint: "#8a93a6",
+  border: "#e6e8f0",
+  borderStrong: "#8891a7",
   surface: "#ffffff",
-  subtle: "#f8fafc",
-  sunken: "#eef2f7",
+  subtle: "#f6f7fb",
+  sunken: "#eef0f6",
   field: "#ffffff",
 
-  brand: "#0f172a",
+  brand: "#0b1020",
   onBrand: "#ffffff",
-  onBrandMuted: "#cbd5e1",
-  accent: "#2563eb",
+  onBrandMuted: "#c7cbe0",
+  accent: "#4f46e5",
   onAccent: "#ffffff",
-  accentStrong: "#1d4ed8",
-  accentSoft: "#eff6ff",
-  link: "#1d4ed8",
+  accentStrong: "#4338ca",
+  accentSoft: "#eef0ff",
+  link: "#4338ca",
 
-  ok: "#15803d",
-  okBg: "#ecfdf3",
-  warn: "#a15c07",
-  warnBg: "#fef7e6",
-  bad: "#b91c1c",
-  badBg: "#fef2f2",
-  info: "#1d4ed8",
-  infoBg: "#eff6ff",
+  ok: "#0f7b3d",
+  okBg: "#e9f9ef",
+  warn: "#9a5b00",
+  warnBg: "#fff6e0",
+  bad: "#c0262d",
+  badBg: "#fdeeee",
+  info: "#3346c9",
+  infoBg: "#eef0ff",
 
-  scrim: "rgba(15, 23, 42, 0.55)",
+  scrim: "rgba(11, 16, 32, 0.5)",
 } as const satisfies ColorTokens;
 
+export const dark = {
+  ink: "#f3f5fb",
+  text: "#d6dbe7",
+  muted: "#9aa3b8",
+  faint: "#6b7489",
+  border: "#232a3b",
+  borderStrong: "#6b7489",
+  surface: "#121826",
+  subtle: "#0b0f1a",
+  sunken: "#1a2131",
+  field: "#0e1422",
+
+  brand: "#070a12",
+  onBrand: "#ffffff",
+  onBrandMuted: "#b6bdd2",
+  accent: "#5b5cf0",
+  onAccent: "#ffffff",
+  accentStrong: "#a5b4fc",
+  accentSoft: "#1e2250",
+  link: "#a5b4fc",
+
+  ok: "#4ade80",
+  okBg: "#0d2a1a",
+  warn: "#fbbf24",
+  warnBg: "#2b2108",
+  bad: "#e5484d",
+  badBg: "#2a1013",
+  info: "#93a5fd",
+  infoBg: "#1a2048",
+
+  scrim: "rgba(2, 4, 10, 0.72)",
+} as const satisfies ColorTokens;
+
+/** A value per mode, resolved by the browser from `color-scheme`. */
+export const ld = (lightValue: string, darkValue: string) => `light-dark(${lightValue}, ${darkValue})`;
+
+export const color = Object.fromEntries((Object.keys(light) as (keyof ColorTokens)[]).map((k) => [k, ld(light[k], dark[k])])) as Record<keyof ColorTokens, string>;
+
+/** `color-scheme` for <html>: follow the system, or a person's choice from the theme switcher. */
+export type ThemeChoice = "system" | "light" | "dark";
+export const colorScheme: Record<ThemeChoice, string> = { system: "light dark", light: "light", dark: "dark" };
+export const THEME_COOKIE = "nm-theme";
+
+/** Brand gradient (primary buttons, the logo tile) and the page backdrop glow. */
+export const gradient = {
+  accent: `linear-gradient(135deg, ${ld("#4f46e5", "#5b5cf0")} 0%, ${ld("#7c3aed", "#7c4dff")} 100%)`,
+  page: `radial-gradient(1100px 520px at 8% -12%, ${ld("rgba(99, 102, 241, 0.13)", "rgba(99, 102, 241, 0.16)")}, transparent 70%), radial-gradient(900px 480px at 100% -8%, ${ld("rgba(168, 85, 247, 0.09)", "rgba(168, 85, 247, 0.12)")}, transparent 70%)`,
+} as const;
+
 export const font = {
-  body: 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-  /** Headings. Same as body unless the brand has a display face (load it with next/font). */
-  display: 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-  mono: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+  body: '"Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif',
+  /** Headings. */
+  display: '"Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif',
+  mono: 'ui-monospace, "Cascadia Code", SFMono-Regular, Menlo, Consolas, monospace',
 } as const;
 
 export const space = { xs: 4, sm: 8, md: 16, lg: 24, xl: 40, xxl: 64 } as const;
 
 /** Corner style is part of the brand: square-ish (4/6/10) vs soft (8/12/18). Keep `pill` at 999. */
-export const radius = { sm: 6, md: 10, lg: 16, pill: 999 } as const;
+export const radius = { sm: 8, md: 12, lg: 18, pill: 999 } as const;
 
 export const shadow = {
-  card: "0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.05)",
+  card: `0 1px 2px ${ld("rgba(16, 24, 40, 0.04)", "rgba(0, 0, 0, 0.35)")}, 0 2px 8px ${ld("rgba(16, 24, 40, 0.05)", "rgba(0, 0, 0, 0.25)")}`,
   /** Dropdown lists, toasts, the mobile menu panel. */
-  raised: "0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.08)",
+  raised: `0 14px 36px ${ld("rgba(16, 24, 40, 0.12)", "rgba(0, 0, 0, 0.5)")}, 0 3px 8px ${ld("rgba(16, 24, 40, 0.06)", "rgba(0, 0, 0, 0.35)")}`,
   /** Dialogs and sheets. */
-  overlay: "0 30px 80px rgba(2, 6, 23, 0.35), 0 8px 24px rgba(2, 6, 23, 0.2)",
+  overlay: `0 30px 80px ${ld("rgba(2, 6, 23, 0.3)", "rgba(0, 0, 0, 0.6)")}, 0 8px 24px ${ld("rgba(2, 6, 23, 0.18)", "rgba(0, 0, 0, 0.45)")}`,
 } as const;
 
 export const motion = {

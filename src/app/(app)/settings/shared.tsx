@@ -1,5 +1,5 @@
 /** Server-side pieces shared by the Settings pages. */
-import { count, isNotNull } from "drizzle-orm";
+import { and, count, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, jobs, snmpProfiles } from "@/db/schema";
 import { Panel, TableWrap, td, th } from "@/components/bits";
@@ -121,7 +121,7 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
   const rows = await jobRows();
   const [[profiles], [answering], vendors] = await Promise.all([
     db().select({ n: count() }).from(snmpProfiles),
-    db().select({ n: count() }).from(devices).where(isNotNull(devices.snmpProfileId)),
+    db().select({ n: count() }).from(devices).where(and(isNotNull(devices.snmpProfileId), isNull(devices.mergedIntoId))),
     ouiCount(),
   ]);
   const failing = Object.values(jobDefs).filter((d) => d.enabled() && rows.get(d.name)?.ok === false);

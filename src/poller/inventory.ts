@@ -3,9 +3,9 @@
  * reports what it knows through `upsertDevice`, which merges it into the device keyed by IP and
  * writes "new device" / "changed" events.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { devices, events, subnets, type Device, type DeviceKind, type DeviceSource } from "@/db/schema";
+import { devices, events, interfaces, subnets, type Device, type DeviceKind, type DeviceSource } from "@/db/schema";
 import { cidrContains, normalizeMac, parseCidr, vendorFromMac } from "@/lib/net";
 
 export function displayName(d: Pick<Device, "name" | "hostname" | "sysName" | "ip">): string {
@@ -19,8 +19,30 @@ export async function logEvent(e: { deviceId?: number | null; label: string; typ
 }
 
 /** Best guess at what a device is, from whatever we know. Earlier rules win. */
-export function inferKind(d: { mac?: string | null; sysDescr?: string | null; os?: string | null; model?: string | null; vendor?: string | null; unifiKind?: string | null }): DeviceKind | null {
+/**
+ * SNMP enterprise numbers (1.3.6.1.4.1.<n> in sysObjectID) of vendors that only make firewalls or
+ * routers. Firewalls often report a bare "Linux ..." sysDescr, so this is the reliable signal.
+ */
+const ENTERPRISE_KINDS = new Map<number, DeviceKind>([
+  [2604, "firewall"], // Sophos
+  [21067, "firewall"], // Cyberoam (Sophos)
+  [12356, "firewall"], // Fortinet
+  [25461, "firewall"], // Palo Alto Networks
+  [8741, "firewall"], // SonicWall
+  [3097, "firewall"], // WatchGuard
+  [2620, "firewall"], // Check Point
+  [14988, "router"], // MikroTik
+]);
+
+export function kindFromSysObjectId(oid: string | null | undefined): DeviceKind | null {
+  const m = /^\.?1\.3\.6\.1\.4\.1\.(\d+)/.exec(oid ?? "");
+  return m ? (ENTERPRISE_KINDS.get(Number(m[1])) ?? null) : null;
+}
+
+export function inferKind(d: { mac?: string | null; sysDescr?: string | null; sysObjectId?: string | null; os?: string | null; model?: string | null; vendor?: string | null; unifiKind?: string | null }): DeviceKind | null {
   if (d.unifiKind && d.unifiKind !== "unknown") return d.unifiKind as DeviceKind;
+  const byOid = kindFromSysObjectId(d.sysObjectId);
+  if (byOid) return byOid;
   const descr = `${d.sysDescr ?? ""} ${d.model ?? ""}`.toLowerCase();
   const os = (d.os ?? "").toLowerCase();
   const vendor = (d.vendor ?? vendorFromMac(d.mac) ?? "").toLowerCase();
@@ -43,17 +65,20 @@ export function inferKind(d: { mac?: string | null; sysDescr?: string | null; os
 }
 
 /**
- * Best guess from the vendor alone, for devices nothing else describes. Only vendors that make one
- * kind of thing: Dell, HP, Lenovo, Intel, Apple and Samsung could be anything, so they return null.
+ * Best guess from the vendor alone, for devices nothing else describes. Mostly vendors that make one
+ * kind of thing. PC makers (Dell, HP, Lenovo...) also build servers, but a server usually says so
+ * through AD, SNMP or its OS, which are checked first; with nothing else to go on it's most likely a
+ * workstation. Intel, Apple and Samsung could be anything, so they return null.
  */
 const VENDOR_KINDS: [RegExp, DeviceKind][] = [
   [/sophos|fortinet|palo alto|sonicwall|watchguard|check point|barracuda|netgate/, "firewall"],
-  [/synology|qnap|netapp|nimble|pure storage|buffalo|western digital|seagate|drobo|asustor|terramaster/, "storage"],
+  [/synology|qnap|icp electronics|netapp|nimble|pure storage|buffalo|western digital|seagate|drobo|asustor|terramaster/, "storage"],
   [/brother|lexmark|kyocera|ricoh|xerox|epson|canon|zebra|konica|sharp|toshiba tec|oki data/, "printer"],
   [/polycom|yealink|grandstream|snom|avaya|mitel|cisco spa|fanvil|poly\b/, "phone"],
   [/cisco|aruba|juniper|netgear|tp-link|tplink|d-link|mikrotik|ruckus|extreme networks|allied telesis|zyxel|edgecore|brocade|arista|meraki/, "switch"],
   [/espressif|tuya|shelly|sonoff|itead|raspberry pi|hikvision|dahua|axis communications|amcrest|reolink|ring\b|nest labs|google|amazon|sonos|roku|philips lighting|signify|lutron|ecobee|wyze|particle|arduino|texas instruments|silicon labs|nordic semi/, "iot"],
   [/american power conversion|apc\b|schneider|eaton|cyberpower|vertiv|liebert|tripp lite/, "iot"],
+  [/\bdell\b|hewlett|\bhp inc|lenovo|asustek|\bacer\b|micro-star|fujitsu client/, "workstation"],
 ];
 
 function kindFromVendor(vendor: string): DeviceKind | null {
@@ -64,17 +89,28 @@ function kindFromVendor(vendor: string): DeviceKind | null {
 
 let subnetCache: { at: number; list: { id: number; cidr: ReturnType<typeof parseCidr> }[] } | null = null;
 
+async function loadSubnets() {
+  const rows = await db().select({ id: subnets.id, cidr: subnets.cidr }).from(subnets);
+  subnetCache = { at: Date.now(), list: rows.map((r) => ({ id: r.id, cidr: parseCidr(r.cidr) })) };
+  return subnetCache;
+}
+
 export async function subnetFor(ip: string): Promise<number | null> {
-  if (!subnetCache || Date.now() - subnetCache.at > 30_000) {
-    const rows = await db().select({ id: subnets.id, cidr: subnets.cidr }).from(subnets);
-    subnetCache = { at: Date.now(), list: rows.map((r) => ({ id: r.id, cidr: parseCidr(r.cidr) })) };
-  }
-  // Most specific match wins.
-  let best: { id: number; prefix: number } | null = null;
-  for (const s of subnetCache.list) {
-    if (s.cidr && cidrContains(s.cidr, ip) && (!best || s.cidr.prefix > best.prefix)) best = { id: s.id, prefix: s.cidr.prefix };
-  }
-  return best?.id ?? null;
+  let cache = !subnetCache || Date.now() - subnetCache.at > 30_000 ? await loadSubnets() : subnetCache;
+  const match = () => {
+    // Most specific match wins.
+    let best: { id: number; prefix: number } | null = null;
+    for (const s of cache.list) {
+      if (s.cidr && cidrContains(s.cidr, ip) && (!best || s.cidr.prefix > best.prefix)) best = { id: s.id, prefix: s.cidr.prefix };
+    }
+    return best?.id ?? null;
+  };
+  // No match from a cached list: the subnet may have just been added (its first scan starts within
+  // seconds, and the portal's cache clear doesn't reach the poller's copy), so look again.
+  const id = match();
+  if (id !== null || Date.now() - cache.at < 2_000) return id;
+  cache = await loadSubnets();
+  return match();
 }
 
 export function clearSubnetCache() {
@@ -136,6 +172,10 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     if (v === undefined) continue;
     if (existing[k as keyof Device] !== v) (update as Record<string, unknown>)[k] = v;
   }
+  if (existing.subnetId === null) {
+    const subnetId = await subnetFor(ip);
+    if (subnetId !== null) update.subnetId = subnetId;
+  }
   const mac = (update.mac as string | undefined) ?? existing.mac;
   if (!existing.vendor && !update.vendor) {
     const v = vendorFromMac(mac);
@@ -145,6 +185,7 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     const kind = inferKind({
       mac,
       sysDescr: (update.sysDescr as string | undefined) ?? existing.sysDescr,
+      sysObjectId: (update.sysObjectId as string | undefined) ?? existing.sysObjectId,
       os: (update.os as string | undefined) ?? existing.os,
       model: (update.model as string | undefined) ?? existing.model,
       vendor: (update.vendor as string | undefined) ?? existing.vendor,
@@ -179,3 +220,53 @@ export const sourceLabel: Record<DeviceSource, string> = {
   unifi: "UniFi",
   snmp: "SNMP",
 };
+
+/* ------------------------------------------------------------------ */
+/* One box, several addresses                                           */
+/* ------------------------------------------------------------------ */
+
+/** Which row of a merged group is the device: a person-given name, then a DNS name, then one that already holds the others. */
+function primaryRank(d: Device, holders: Set<number>): number {
+  return (d.name ? 0 : 4) + (d.hostname?.includes(".") ? 0 : 2) + (holders.has(d.id) ? 0 : 1);
+}
+
+/**
+ * Merges the devices at `ips` into one: the addresses a device reports as its own (SNMP ipAddrTable).
+ * Addresses a person separated stay separate. Returns how many rows were newly merged.
+ */
+export async function mergeAddresses(ips: string[]): Promise<number> {
+  const wanted = [...new Set(ips)].filter((ip) => !ip.startsWith("127.") && ip !== "0.0.0.0");
+  if (wanted.length < 2) return 0;
+  const rows = (await db().select().from(devices).where(inArray(devices.ip, wanted))).filter((d) => !d.noMerge);
+  if (rows.length < 2) return 0;
+  const holders = new Set(rows.map((d) => d.mergedIntoId).filter((id): id is number => id !== null));
+  const primary = [...rows].sort((a, b) => primaryRank(a, holders) - primaryRank(b, holders) || a.id - b.id)[0]!;
+  const joining = rows.filter((d) => d.id !== primary.id && d.mergedIntoId !== primary.id);
+  if (!joining.length && primary.mergedIntoId === null) return 0;
+
+  const ids = joining.map((d) => d.id);
+  if (primary.mergedIntoId !== null) await db().update(devices).set({ mergedIntoId: null }).where(eq(devices.id, primary.id));
+  if (ids.length) {
+    await db().update(devices).set({ mergedIntoId: primary.id }).where(inArray(devices.id, ids));
+    // Anything already merged into a joining row, and anything plugged into one, now points at the primary.
+    await db().update(devices).set({ mergedIntoId: primary.id }).where(inArray(devices.mergedIntoId, ids));
+    await db().update(devices).set({ uplinkDeviceId: primary.id }).where(inArray(devices.uplinkDeviceId, ids));
+    // Their SNMP interface rows duplicate the primary's.
+    await db().delete(interfaces).where(inArray(interfaces.deviceId, ids));
+    await logEvent({
+      deviceId: primary.id,
+      label: displayName(primary),
+      type: "changed",
+      message: `${joining.map((d) => d.ip).join(", ")} merged into ${displayName(primary)} (${primary.ip}): the device reports ${joining.length === 1 ? "it" : "them"} as its own addresses`,
+    });
+  }
+  return ids.length;
+}
+
+/** After deletes: addresses whose device is gone stand on their own again. */
+export async function releaseOrphanAddresses() {
+  await db()
+    .update(devices)
+    .set({ mergedIntoId: null })
+    .where(and(isNotNull(devices.mergedIntoId), sql`${devices.mergedIntoId} not in (select id from ${devices})`));
+}

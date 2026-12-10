@@ -27,7 +27,7 @@ export function encrypt(plain: string): string {
   return `enc:v1:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${data.toString("base64")}`;
 }
 
-function decrypt(stored: string): string {
+export function decrypt(stored: string): string {
   const [, , iv, tag, data] = stored.split(":");
   if (!stored.startsWith("enc:v1:") || !iv || !tag || data === undefined) throw new Error("not encrypted");
   const decipher = createDecipheriv("aes-256-gcm", key(), Buffer.from(iv, "base64"));

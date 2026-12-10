@@ -104,8 +104,16 @@ export const devices = pgTable(
     uplinkDeviceId: integer(),
     uplinkPort: text(),
     uplinkSeenAt: timestamp(tz),
+
+    /**
+     * Another address of the same box (a firewall's VLAN interfaces): the device this row belongs to.
+     * Merged rows stay so scans don't re-add them, but lists, counts, ping and SNMP skip them.
+     */
+    mergedIntoId: integer(),
+    /** A person separated this address: automatic merging leaves it alone. */
+    noMerge: boolean().notNull().default(false),
   },
-  (t) => [index().on(t.mac), index().on(t.status), index().on(t.subnetId)],
+  (t) => [index().on(t.mac), index().on(t.status), index().on(t.subnetId), index().on(t.mergedIntoId)],
 );
 
 /** One row per ping. Pruned after RETENTION_DAYS. `latencyMs` null = no reply. */
@@ -186,7 +194,7 @@ export const events = pgTable(
     deviceId: integer().references(() => devices.id, { onDelete: "set null" }),
     /** Device name at the time, so the log still reads well after a device is deleted. */
     label: text().notNull().default(""),
-    type: text().$type<"down" | "up" | "new" | "changed" | "job">().notNull(),
+    type: text().$type<"down" | "up" | "new" | "changed" | "job" | "access">().notNull(),
     severity: text().$type<"info" | "ok" | "warn" | "bad">().notNull().default("info"),
     message: text().notNull(),
   },
@@ -221,7 +229,56 @@ export const ouiVendors = pgTable("oui_vendors", {
   vendor: text().notNull(),
 });
 
+/**
+ * SSH access to one device: credentials for the terminal and configuration backups. Secrets are
+ * encrypted like portal settings (enc:v1, AES-256-GCM under SESSION_SECRET).
+ */
+export const deviceSsh = pgTable("device_ssh", {
+  deviceId: integer()
+    .primaryKey()
+    .references(() => devices.id, { onDelete: "cascade" }),
+  port: integer().notNull().default(22),
+  username: text().notNull().default(""),
+  password: text(),
+  privateKey: text(),
+  passphrase: text(),
+  /** Answers the "enable" password prompt during backups (Cisco and similar). Empty = the login password. */
+  enablePassword: text(),
+  /** SHA256 host key fingerprint, saved on the first connection. A different key is refused until a person clears it. */
+  hostKey: text(),
+  hostKeySavedAt: timestamp(tz),
+  backupEnabled: boolean().notNull().default(false),
+  /** One command per line, run in an interactive shell. Empty = the default for the vendor. */
+  backupCommands: text().notNull().default(""),
+  lastBackupAt: timestamp(tz),
+  lastBackupOk: boolean(),
+  lastBackupMessage: text(),
+  updatedAt: timestamp(tz).notNull().defaultNow(),
+});
+
+/** Saved configurations: a new row only when the configuration changed. */
+export const configBackups = pgTable(
+  "config_backups",
+  {
+    id: serial().primaryKey(),
+    deviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    content: text().notNull(),
+    /** Hash of the content without lines that change on their own (timestamps, byte counts). */
+    hash: text().notNull(),
+    bytes: integer().notNull(),
+    /** Lines added and removed since the previous version. */
+    added: integer().notNull().default(0),
+    removed: integer().notNull().default(0),
+  },
+  (t) => [index().on(t.deviceId, t.at)],
+);
+
 export type Device = typeof devices.$inferSelect;
+export type DeviceSsh = typeof deviceSsh.$inferSelect;
+export type ConfigBackup = typeof configBackups.$inferSelect;
 export type Subnet = typeof subnets.$inferSelect;
 export type SnmpProfile = typeof snmpProfiles.$inferSelect;
 export type Interface = typeof interfaces.$inferSelect;

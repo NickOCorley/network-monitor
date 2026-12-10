@@ -8,30 +8,32 @@ import { db } from "@/db";
 import { jobs } from "@/db/schema";
 import { JOB_NAMES, jobDefs, type JobName } from "@/lib/job-defs";
 import { loadSettings } from "@/lib/settings-store";
-import { adSync, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
+import { adSync, configBackupAll, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
 
-const runners: Record<JobName, () => Promise<string | null>> = {
+/** `manual` is true when the run came from "Run now" in the portal. */
+const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | null>> = {
   ping: pingAll,
   scan: scanDueSubnets,
   identify: () => identifyDevices(),
   oui: ouiUpdate,
-  "snmp-discover": snmpDiscover,
+  "snmp-discover": ({ manual }) => snmpDiscover({ retryAll: manual }),
   "snmp-poll": snmpPoll,
   "snmp-tables": snmpTables,
   unifi: unifiSync,
   ad: adSync,
+  "config-backup": configBackupAll,
   prune,
 };
 
 const TICK_MS = 5_000;
 const state = globalThis as unknown as { __nmScheduler?: { timer: NodeJS.Timeout; running: Set<JobName>; lastStart: Map<JobName, number> } };
 
-async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>) {
+async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>, manual = false) {
   s.running.add(name);
   const startedAt = new Date();
   s.lastStart.set(name, startedAt.getTime());
   try {
-    const message = await runners[name]();
+    const message = await runners[name]({ manual });
     // The scan job only records a run when it actually scanned something.
     if (message === null) return;
     await db()
@@ -70,7 +72,7 @@ async function tick(s: NonNullable<typeof state.__nmScheduler>) {
     const requested = row?.requestedAt && row.requestedAt.getTime() > last;
     if (requested || now - last >= def.intervalMs()) {
       if (requested) await db().update(jobs).set({ requestedAt: null }).where(eq(jobs.name, name));
-      void runJob(name, s);
+      void runJob(name, s, Boolean(requested));
     }
   }
 }

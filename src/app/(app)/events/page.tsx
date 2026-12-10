@@ -16,6 +16,7 @@ const TYPES = [
   { value: "up", label: "Back up" },
   { value: "new", label: "New devices" },
   { value: "changed", label: "Changes" },
+  { value: "access", label: "Access" },
 ] as const;
 
 export default async function EventsPage({ searchParams }: { searchParams: Promise<{ type?: string }> }) {

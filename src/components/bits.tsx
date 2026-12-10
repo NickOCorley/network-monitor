@@ -95,20 +95,52 @@ export function Sources({ sources }: { sources: string[] }) {
 }
 
 /** A headline number. Optional tone colors a short bar on the left, plus the label carries the meaning. */
-export function Stat({ label, value, detail, tone, href }: { label: string; value: ReactNode; detail?: ReactNode; tone?: "ok" | "bad" | "warn"; href?: string }) {
-  const accent = tone === "ok" ? color.ok : tone === "bad" ? color.bad : tone === "warn" ? color.warn : color.border;
+const STAT_ICONS = {
+  up: "M22 12h-4l-3 9L9 3l-3 9H2",
+  down: "M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
+  devices: "M4 5h16v10H4zM2 19h20M9 15v4M15 15v4",
+  new: "M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8",
+} as const;
+
+/** Headline number tile: a tinted icon chip carries the tone, the label says what it counts. */
+export function Stat({ label, value, detail, tone, href, icon }: { label: string; value: ReactNode; detail?: ReactNode; tone?: "ok" | "bad" | "warn" | "accent" | "info"; href?: string; icon?: keyof typeof STAT_ICONS }) {
+  const fg = tone === "ok" ? color.ok : tone === "bad" ? color.bad : tone === "warn" ? color.warn : tone === "info" ? color.info : color.accentStrong;
   const body = (
-    <div style={{ ...s.stack(4), padding: "16px 18px", borderRadius: radius.lg, background: color.surface, borderTop: `1px solid ${color.border}`, borderRight: `1px solid ${color.border}`, borderBottom: `1px solid ${color.border}`, borderLeft: `4px solid ${accent}`, boxShadow: href ? "none" : shadow.card, height: "100%", boxSizing: "border-box" }}>
-      <span style={{ ...s.small, fontWeight: 600 }}>{label}</span>
-      <span style={{ fontSize: "1.9rem", fontWeight: 750, color: color.ink, lineHeight: 1.1, fontVariantNumeric: "tabular-nums" }}>{value}</span>
-      {detail ? <span style={s.small}>{detail}</span> : null}
+    <div
+      style={{
+        position: "relative",
+        overflow: "hidden",
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "flex-start",
+        gap: "10px 14px",
+        padding: "18px 18px 16px",
+        borderRadius: radius.lg,
+        background: color.surface,
+        border: `1px solid ${tone === "bad" ? mix(color.bad, 45) : color.border}`,
+        boxShadow: href ? "none" : shadow.card,
+        height: "100%",
+        boxSizing: "border-box",
+      }}
+    >
+      {/* Soft glow in the tone's color behind the corner. */}
+      <span aria-hidden="true" style={{ position: "absolute", right: -40, top: -40, width: 140, height: 140, borderRadius: "50%", background: `radial-gradient(circle, ${mix(fg, 16)}, transparent 70%)`, pointerEvents: "none" }} />
+      {icon ? (
+        <span aria-hidden="true" style={{ display: "grid", placeItems: "center", width: 40, height: 40, flex: "none", borderRadius: radius.md, background: mix(fg, 14), color: fg }}>
+          <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+            <path d={STAT_ICONS[icon]} />
+          </svg>
+        </span>
+      ) : null}
+      {/* Drops under the icon when the tile is narrow (phones) instead of squeezing. */}
+      <span style={{ ...s.stack(2), flex: "1 1 120px", minWidth: 0, position: "relative" }}>
+        <span style={{ ...s.small, fontWeight: 600, fontSize: "0.84rem" }}>{label}</span>
+        <span style={{ fontSize: "2rem", fontWeight: 750, letterSpacing: "-0.02em", color: tone === "bad" ? color.bad : color.ink, lineHeight: 1.1, fontVariantNumeric: "tabular-nums" }}>{value}</span>
+        {detail ? <span style={{ ...s.small, fontSize: "0.82rem" }}>{detail}</span> : null}
+      </span>
     </div>
   );
-  return href ? (
-    <LiftCard href={href}>{body}</LiftCard>
-  ) : (
-    body
-  );
+  return href ? <LiftCard href={href}>{body}</LiftCard> : body;
 }
 
 /* ------------------------------ Tables ------------------------------ */

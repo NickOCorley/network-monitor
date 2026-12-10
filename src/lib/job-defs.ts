@@ -1,7 +1,7 @@
 /** Background job names, labels and how often they run. Shared by the scheduler and the portal. */
 import { config } from "./config";
 
-export const JOB_NAMES = ["ping", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "prune"] as const;
+export const JOB_NAMES = ["ping", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -73,6 +73,13 @@ export const jobDefs: Record<JobName, JobDef> = {
     intervalMs: () => config.ad.intervalMin * 60_000,
     enabled: () => config.ad.configured,
     disabledReason: "Add the server URL, bind user, password and search base in Settings → Active Directory.",
+  },
+  "config-backup": {
+    name: "config-backup",
+    label: "Configuration backups",
+    description: "Logs in over SSH to devices with backups turned on and saves their configuration when it changed.",
+    intervalMs: () => 24 * 60 * 60_000,
+    enabled: () => true,
   },
   prune: {
     name: "prune",

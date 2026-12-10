@@ -22,6 +22,20 @@
       "when": 1796926588628,
       "tag": "0002_oui_vendors",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796932194856,
+      "tag": "0003_merged_addresses",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796933904865,
+      "tag": "0004_ssh_and_config_backups",
+      "breakpoints": true
     }
   ]
 }

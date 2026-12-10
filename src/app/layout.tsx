@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
-import { color, font } from "@/ui/theme";
+import { themeChoice } from "@/lib/theme-choice";
+import { color, colorScheme, dark, font, gradient, light } from "@/ui/theme";
 import { ToastProvider } from "@/ui/toast";
 
 export const metadata: Metadata = {
@@ -9,11 +10,18 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export const viewport: Viewport = { themeColor: color.brand };
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: light.subtle },
+    { media: "(prefers-color-scheme: dark)", color: dark.subtle },
+  ],
+};
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // Every color token is light-dark(); this picks the side. "system" follows the OS setting.
+  const scheme = colorScheme[await themeChoice()];
   return (
-    <html lang="en">
+    <html lang="en" style={{ colorScheme: scheme, background: color.subtle }}>
       <body
         style={{
           margin: 0,
@@ -21,10 +29,13 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           display: "flex",
           flexDirection: "column",
           fontFamily: font.body,
+          fontFeatureSettings: '"cv11", "ss01"',
           color: color.text,
-          background: color.subtle,
+          background: `${gradient.page}, ${color.subtle}`,
+          backgroundAttachment: "fixed",
           WebkitFontSmoothing: "antialiased",
           textRendering: "optimizeLegibility",
+          transition: "background-color 200ms ease, color 200ms ease",
         }}
       >
         <ToastProvider>{children}</ToastProvider>

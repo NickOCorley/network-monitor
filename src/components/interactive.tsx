@@ -11,10 +11,10 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { buttonStyle, type ButtonVariant } from "@/ui/components";
-import { color, mix, radius, shadow } from "@/ui/theme";
+import { color, gradient, mix, radius, shadow } from "@/ui/theme";
 
 const ease = "cubic-bezier(0.2, 0.7, 0.2, 1)";
-const transition = [`transform 180ms ${ease}`, "box-shadow 200ms ease", "background-color 150ms ease", "background 150ms ease", "border-color 150ms ease", "color 150ms ease", "opacity 150ms ease"].join(", ");
+const transition = [`transform 180ms ${ease}`, "box-shadow 200ms ease", "background-color 150ms ease", "background 150ms ease", "border-color 150ms ease", "color 150ms ease", "opacity 150ms ease", "filter 150ms ease"].join(", ");
 
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -53,8 +53,13 @@ function useInteract(disabled = false) {
 
 /* ------------------------------ Button ------------------------------ */
 
+/** Resting looks layered over the design system's button: the primary action wears the brand gradient. */
+const restLook: Partial<Record<ButtonVariant, CSSProperties>> = {
+  primary: { background: gradient.accent, borderColor: "transparent", boxShadow: `0 4px 14px ${mix(color.accent, 28)}, inset 0 1px 0 rgba(255, 255, 255, 0.18)` },
+};
+
 const hoverLook: Record<ButtonVariant, CSSProperties> = {
-  primary: { background: color.accentStrong, borderColor: color.accentStrong, boxShadow: `0 8px 20px ${mix(color.accent, 32)}` },
+  primary: { background: gradient.accent, borderColor: "transparent", filter: "brightness(1.08) saturate(1.05)", boxShadow: `0 10px 24px ${mix(color.accent, 38)}, inset 0 1px 0 rgba(255, 255, 255, 0.22)` },
   secondary: { background: color.sunken, borderColor: color.ink },
   inverse: { background: color.subtle, borderColor: color.subtle, boxShadow: shadow.raised },
   ghost: { background: color.sunken },
@@ -99,6 +104,7 @@ export function Button({ children, variant = "primary", block, style, pending, "
   const lift = lifts[variant] && !reduced;
   const css: CSSProperties = {
     ...buttonStyle(variant),
+    ...restLook[variant],
     ...(block ? { display: "flex", width: "100%" } : null),
     transition,
     ...style,

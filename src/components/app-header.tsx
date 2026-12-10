@@ -7,6 +7,8 @@ import { MobileNav } from "@/ui/mobile-nav";
 import { breakpoint, color, mix, s, space, z } from "@/ui/theme";
 import { Logo } from "./logo";
 import { NavLinks } from "./nav-links";
+import { ThemeSwitcher } from "./theme-switcher";
+import { themeChoice } from "@/lib/theme-choice";
 
 export const nav = [
   { href: "/", label: "Dashboard" },
@@ -20,7 +22,7 @@ export const nav = [
 function Brand() {
   return (
     <Link href="/" style={{ color: color.ink, textDecoration: "none", display: "inline-flex", alignItems: "center", minHeight: 44 }}>
-      <Logo />
+      <Logo nameFrom={420} />
     </Link>
   );
 }
@@ -36,7 +38,8 @@ function SignOut({ compact }: { compact?: boolean }) {
 }
 
 /** Standard header: sticky; full nav above `breakpoint.nav`, brand + menu button below it. */
-export function AppHeader({ user }: { user: User }) {
+export async function AppHeader({ user }: { user: User }) {
+  const theme = await themeChoice();
   return (
     <header style={{ position: "sticky", top: 0, zIndex: z.header, borderBottom: `1px solid ${color.border}`, background: mix(color.surface, 82), backdropFilter: "saturate(180%) blur(12px)", WebkitBackdropFilter: "saturate(180%) blur(12px)" }}>
       <Container style={{ ...s.between(space.md), flexWrap: "nowrap", minHeight: 64, maxWidth: 1440 }}>
@@ -51,6 +54,7 @@ export function AppHeader({ user }: { user: User }) {
                   {user.name}
                 </span>
               </ShowAbove>
+              <ThemeSwitcher initial={theme} />
               <SignOut />
             </div>
           </div>
@@ -58,6 +62,7 @@ export function AppHeader({ user }: { user: User }) {
 
         <ShowBelow px={breakpoint.nav} style={{ flex: "none" }}>
           <div style={{ ...s.row(space.xs), flexWrap: "nowrap", padding: 3 }}>
+            <ThemeSwitcher initial={theme} />
             <SignOut compact />
             <MobileNav brand={<Logo />} items={nav} />
           </div>

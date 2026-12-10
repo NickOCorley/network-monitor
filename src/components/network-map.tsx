@@ -260,7 +260,7 @@ export function NetworkMap({ roots, emptyHint }: { roots: MapNode[]; emptyHint?:
         >
           <div style={{ position: "absolute", left: 0, top: 0, width, height, transformOrigin: "0 0", transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
             <svg width={width} height={height} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden="true">
-              <path d={edges.join("")} fill="none" stroke={color.borderStrong} strokeWidth={1.5} strokeOpacity={0.7} />
+              <path d={edges.join("")} fill="none" strokeWidth={1.5} strokeOpacity={0.7} style={{ stroke: color.borderStrong }} />
             </svg>
             {boxes.map((b) => (
               <MapCard key={b.node.id} box={b} dim={Boolean(query) && !matches(b.node, query)} hit={Boolean(query) && matches(b.node, query)} onHover={setHover} />

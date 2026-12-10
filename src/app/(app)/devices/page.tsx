@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { and, eq, ilike, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
-import { DEVICE_KINDS, devices, subnets } from "@/db/schema";
+import { DEVICE_KINDS, devices, subnets, type Device } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Empty, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { requireUser } from "@/lib/auth";
@@ -19,7 +19,55 @@ import { AddDeviceForm, RemoveStale } from "./device-forms";
 
 export const metadata: Metadata = { title: "Devices" };
 
-type Search = { q?: string; status?: string; kind?: string; subnet?: string; source?: string };
+type Search = { q?: string; status?: string; kind?: string; subnet?: string; source?: string; sort?: string; dir?: string };
+
+const SORTS = ["status", "name", "ip", "type", "uplink", "source", "response"] as const;
+type SortKey = (typeof SORTS)[number];
+type Row = { d: Device; uplinkName: string | null; uplinkHost: string | null; uplinkSys: string | null; uplinkIp: string | null };
+
+const STATUS_RANK = (d: Device) => (!d.monitored ? 3 : d.status === "down" ? 0 : d.status === "unknown" ? 1 : 2);
+const uplinkLabel = (r: Row) => (r.d.uplinkDeviceId && r.uplinkIp ? r.uplinkName || r.uplinkHost?.split(".")[0] || r.uplinkSys || r.uplinkIp : null);
+const text = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+
+/** Sort value per column; null always sorts last, whichever the direction. */
+function compareRows(key: SortKey, a: Row, b: Row): number | null {
+  switch (key) {
+    case "status":
+      return STATUS_RANK(a.d) - STATUS_RANK(b.d);
+    case "name":
+      return text(displayName(a.d), displayName(b.d));
+    case "ip":
+      return ipSortKey(a.d.ip) - ipSortKey(b.d.ip);
+    case "type":
+      return text(kindLabels[a.d.kind] ?? a.d.kind, kindLabels[b.d.kind] ?? b.d.kind);
+    case "uplink": {
+      const x = uplinkLabel(a);
+      const y = uplinkLabel(b);
+      if (x === null || y === null) return x === y ? 0 : null;
+      return text(`${x} ${a.d.uplinkPort ?? ""}`, `${y} ${b.d.uplinkPort ?? ""}`);
+    }
+    case "source":
+      return text(a.d.sources.join(","), b.d.sources.join(","));
+    case "response": {
+      const x = a.d.status === "up" && a.d.monitored ? a.d.latencyMs : null;
+      const y = b.d.status === "up" && b.d.monitored ? b.d.latencyMs : null;
+      if (x === null || y === null) return x === y ? 0 : null;
+      return x - y;
+    }
+  }
+}
+
+function sortRows(rows: Row[], key: SortKey, desc: boolean) {
+  const missing = (r: Row) => (key === "uplink" ? uplinkLabel(r) === null : key === "response" ? !(r.d.status === "up" && r.d.monitored && r.d.latencyMs !== null) : false);
+  rows.sort((a, b) => {
+    const ma = missing(a);
+    const mb = missing(b);
+    if (ma !== mb) return ma ? 1 : -1;
+    const c = ma ? 0 : (compareRows(key, a, b) ?? 0);
+    // Ties fall back to the address, always ascending.
+    return c !== 0 ? (desc ? -c : c) : ipSortKey(a.d.ip) - ipSortKey(b.d.ip);
+  });
+}
 
 export default async function DevicesPage({ searchParams }: { searchParams: Promise<Search> }) {
   await requireUser();
@@ -27,17 +75,19 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   const now = Date.now();
   const q = sp.q?.trim() ?? "";
 
-  const where: SQL[] = [];
+  // Merged addresses (another IP of the same box) are listed under their device, and match for it.
+  const where: SQL[] = [isNull(devices.mergedIntoId)];
+  const otherAddress = (cond: SQL) => sql`exists (select 1 from devices m where m.merged_into_id = ${devices.id} and ${cond})`;
   if (q) {
     const like = `%${q}%`;
-    where.push(or(ilike(devices.ip, like), ilike(devices.name, like), ilike(devices.hostname, like), ilike(devices.mac, like), ilike(devices.sysName, like), ilike(devices.vendor, like), ilike(devices.os, like), ilike(devices.notes, like))!);
+    where.push(or(otherAddress(sql`m.ip ilike ${like}`), ilike(devices.ip, like), ilike(devices.name, like), ilike(devices.hostname, like), ilike(devices.mac, like), ilike(devices.sysName, like), ilike(devices.vendor, like), ilike(devices.os, like), ilike(devices.notes, like))!);
   }
   if (sp.status === "up" || sp.status === "down" || sp.status === "unknown") where.push(and(eq(devices.status, sp.status), eq(devices.monitored, true))!);
   if (sp.status === "paused") where.push(eq(devices.monitored, false));
   if (sp.status === "stale") where.push(sql`coalesce(${devices.lastSeenAt}, ${devices.firstSeenAt}) < now() - interval '14 days'`);
   if (sp.kind && (DEVICE_KINDS as readonly string[]).includes(sp.kind)) where.push(eq(devices.kind, sp.kind as (typeof DEVICE_KINDS)[number]));
   if (sp.subnet === "none") where.push(sql`${devices.subnetId} is null`);
-  else if (sp.subnet && Number(sp.subnet)) where.push(eq(devices.subnetId, Number(sp.subnet)));
+  else if (sp.subnet && Number(sp.subnet)) where.push(or(eq(devices.subnetId, Number(sp.subnet)), otherAddress(sql`m.subnet_id = ${Number(sp.subnet)}`))!);
   if (sp.source) where.push(sql`${sp.source} = any(${devices.sources})`);
 
   const uplink = alias(devices, "uplink");
@@ -47,14 +97,31 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
     .leftJoin(uplink, eq(devices.uplinkDeviceId, uplink.id))
     .where(where.length ? and(...where) : undefined)
     .limit(2000);
-  rows.sort((a, b) => ipSortKey(a.d.ip) - ipSortKey(b.d.ip));
+  const sortKey: SortKey = SORTS.includes(sp.sort as SortKey) ? (sp.sort as SortKey) : "ip";
+  const desc = sp.dir === "desc";
+  sortRows(rows, sortKey, desc);
+  /** Link for a column header: same filters, this column, flipped direction when it's already the sort. */
+  const sortHref = (key: SortKey) => {
+    const p = new URLSearchParams();
+    for (const k of ["q", "status", "kind", "subnet", "source"] as const) if (sp[k]) p.set(k, sp[k]!);
+    const nextDesc = key === sortKey ? !desc : false;
+    if (key !== "ip" || nextDesc) p.set("sort", key);
+    if (nextDesc) p.set("dir", "desc");
+    const qs = p.toString();
+    return qs ? `/devices?${qs}` : "/devices";
+  };
+  const head = (key: SortKey, label: string, align?: "right") => <SortHeader key={key} label={label} href={sortHref(key)} active={sortKey === key} desc={desc} align={align} />;
+  const others = new Map<number, string[]>();
+  for (const m of await db().select({ ip: devices.ip, of: devices.mergedIntoId }).from(devices).where(isNotNull(devices.mergedIntoId))) {
+    others.set(m.of!, [...(others.get(m.of!) ?? []), m.ip].sort((a, b) => ipSortKey(a) - ipSortKey(b)));
+  }
 
   const subnetList = await db().select({ id: subnets.id, cidr: subnets.cidr, name: subnets.name }).from(subnets);
   subnetList.sort((a, b) => ipSortKey(a.cidr.split("/")[0]!) - ipSortKey(b.cidr.split("/")[0]!));
   const [{ stale } = { stale: 0 }] = await db()
     .select({ stale: sql<number>`count(*)::int` })
     .from(devices)
-    .where(sql`coalesce(${devices.lastSeenAt}, ${devices.firstSeenAt}) < now() - interval '14 days'`);
+    .where(and(isNull(devices.mergedIntoId), sql`coalesce(${devices.lastSeenAt}, ${devices.firstSeenAt}) < now() - interval '14 days'`));
 
   const filtered = Boolean(q || sp.status || sp.kind || sp.subnet || sp.source);
 
@@ -66,7 +133,7 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
       {/* One text field, so Enter submits; the dropdowns submit as soon as they change. */}
       <form method="get" noValidate role="search" style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "center" }}>
         <div style={{ position: "relative", flex: "2 1 260px" }}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={color.muted} strokeWidth={2} strokeLinecap="round" style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" strokeWidth={2} strokeLinecap="round" style={{ stroke: color.muted, position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.5-3.5" />
           </svg>
@@ -133,13 +200,13 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
           <TableWrap>
             <thead>
               <tr>
-                <th style={th}>Status</th>
-                <th style={th}>Device</th>
-                <th style={th}>Address</th>
-                <th style={th}>Type</th>
-                <th style={th}>Connected to</th>
-                <th style={th}>Found by</th>
-                <th style={{ ...th, textAlign: "right" }}>Response</th>
+                {head("status", "Status")}
+                {head("name", "Device")}
+                {head("ip", "Address")}
+                {head("type", "Type")}
+                {head("uplink", "Connected to")}
+                {head("source", "Found by")}
+                {head("response", "Response", "right")}
               </tr>
             </thead>
             <tbody>
@@ -156,6 +223,11 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                   </td>
                   <td style={td}>
                     <div style={mono}>{d.ip}</div>
+                    {others.get(d.id)?.map((ip) => (
+                      <div key={ip} style={{ ...mono, fontSize: "0.76rem", color: color.muted }} title="Another address of this device">
+                        + {ip}
+                      </div>
+                    ))}
                     {d.mac ? <div style={{ ...mono, fontSize: "0.76rem", color: color.muted }}>{d.mac}</div> : null}
                   </td>
                   <td style={{ ...td, minWidth: 170 }}>
@@ -195,5 +267,25 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
         </Panel>
       </div>
     </Page>
+  );
+}
+
+/** Sortable column header: a link that sorts by the column, arrow shows the current direction. */
+function SortHeader({ label, href, active, desc, align }: { label: string; href: string; active: boolean; desc: boolean; align?: "right" }) {
+  return (
+    <th style={{ ...th, textAlign: align ?? "left", padding: 0 }} aria-sort={active ? (desc ? "descending" : "ascending") : "none"}>
+      <Link
+        href={href}
+        scroll={false}
+        title={`Sort by ${label.toLowerCase()}${active && !desc ? ", descending" : ""}`}
+        style={{ display: "flex", alignItems: "center", justifyContent: align === "right" ? "flex-end" : "flex-start", gap: 4, padding: th.padding, color: active ? color.ink : "inherit", textDecoration: "none", whiteSpace: "nowrap" }}
+      >
+        {label}
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" style={{ flex: "none", opacity: active ? 1 : 0.35 }}>
+          <path d="M6 2.5 9 6H3z" style={{ fill: active && !desc ? color.accentStrong : "currentColor", opacity: active && desc ? 0.3 : 1 }} />
+          <path d="M6 9.5 3 6h6z" transform="translate(0 0.5)" style={{ fill: active && desc ? color.accentStrong : "currentColor", opacity: active && !desc ? 0.3 : 1 }} />
+        </svg>
+      </Link>
+    </th>
   );
 }

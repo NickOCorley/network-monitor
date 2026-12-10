@@ -137,29 +137,29 @@ export function TimeChart({
         <svg width={width} height={height} role="img" aria-label={label} style={{ display: "block", overflow: "visible" }}>
           {ticks.map((v) => (
             <g key={v}>
-              <line x1={PAD.l} x2={width - PAD.r} y1={y(v)} y2={y(v)} stroke={color.border} strokeWidth={1} />
-              <text x={PAD.l - 8} y={y(v)} dy="0.32em" textAnchor="end" fontSize={11} fill={color.muted} fontFamily={font.body}>
+              <line x1={PAD.l} x2={width - PAD.r} y1={y(v)} y2={y(v)} strokeWidth={1} style={{ stroke: color.border }} />
+              <text x={PAD.l - 8} y={y(v)} dy="0.32em" textAnchor="end" fontSize={11} fontFamily={font.body} style={{ fill: color.muted }}>
                 {format(v)}
               </text>
             </g>
           ))}
           {xTicks.map((t, i) => (
-            <text key={t} x={x(t)} y={height - 6} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} fill={color.muted} fontFamily={font.body}>
+            <text key={t} x={x(t)} y={height - 6} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} fontFamily={font.body} style={{ fill: color.muted }}>
               {mounted ? timeFmt(t, longRange) : null}
             </text>
           ))}
           {failures?.map((f, i) =>
-            f > 0 ? <rect key={i} x={x(times[i]!) - 1.5} y={PAD.t + innerH - 10} width={3} height={10} rx={1.5} fill={color.bad} /> : null,
+            f > 0 ? <rect key={i} x={x(times[i]!) - 1.5} y={PAD.t + innerH - 10} width={3} height={10} rx={1.5} style={{ fill: color.bad }} /> : null,
           )}
           {series.map((sr, i) => (
             <path key={sr.name} d={pathFor(sr.values)} fill="none" stroke={SERIES_COLORS[i]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
           ))}
           {hover !== null ? (
             <g>
-              <line x1={hx} x2={hx} y1={PAD.t} y2={PAD.t + innerH} stroke={color.borderStrong} strokeWidth={1} />
+              <line x1={hx} x2={hx} y1={PAD.t} y2={PAD.t + innerH} strokeWidth={1} style={{ stroke: color.borderStrong }} />
               {series.map((sr, i) => {
                 const v = sr.values[hover];
-                return v === null || v === undefined ? null : <circle key={sr.name} cx={hx} cy={y(v)} r={4.5} fill={SERIES_COLORS[i]} stroke={color.surface} strokeWidth={2} />;
+                return v === null || v === undefined ? null : <circle key={sr.name} cx={hx} cy={y(v)} r={4.5} fill={SERIES_COLORS[i]} strokeWidth={2} style={{ stroke: color.surface }} />;
               })}
             </g>
           ) : null}

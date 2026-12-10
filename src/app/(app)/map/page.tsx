@@ -37,11 +37,18 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
         subnetId: devices.subnetId,
         uplinkDeviceId: devices.uplinkDeviceId,
         uplinkPort: devices.uplinkPort,
+        mergedIntoId: devices.mergedIntoId,
       })
       .from(devices),
     db().select({ id: subnets.id, cidr: subnets.cidr, name: subnets.name, vlan: subnets.vlan }).from(subnets),
   ]);
-  const list = rows as MapDevice[];
+  // Another address of the same box is folded into its device (shown in the hover details).
+  const others = new Map<number, string[]>();
+  for (const r of rows) if (r.mergedIntoId) others.set(r.mergedIntoId, [...(others.get(r.mergedIntoId) ?? []), r.ip]);
+  const parentOf = new Map(rows.filter((r) => r.mergedIntoId).map((r) => [r.id, r.mergedIntoId!]));
+  const list: MapDevice[] = rows
+    .filter((r) => !r.mergedIntoId)
+    .map(({ mergedIntoId: _, ...r }) => ({ ...r, uplinkDeviceId: r.uplinkDeviceId ? (parentOf.get(r.uplinkDeviceId) ?? r.uplinkDeviceId) : null, otherIps: others.get(r.id) ?? [] }));
   const physical = physicalTree(list, subnetRows);
   // Physical is the default once anything has been located on a switch or AP.
   const view = sp.view === "subnets" || sp.view === "physical" ? sp.view : physical.located ? "physical" : "subnets";
@@ -88,7 +95,7 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
       {view === "physical" && physical.unplaced > 0 ? (
         <Notice tone="info">
           {physical.located} device{physical.located === 1 ? " is" : "s are"} placed on a switch port or AP; {physical.unplaced} aren&apos;t located yet. Devices are placed from the MAC tables of
-          switches that answer SNMP, and from UniFi. Adding SNMP to the remaining switches (and the firewall) fills in more.
+          switches that answer SNMP, and from UniFi. Turning on SNMP on more switches places more of them.
         </Notice>
       ) : null}
 

@@ -39,6 +39,8 @@ export type MapDevice = {
   subnetId: number | null;
   uplinkDeviceId: number | null;
   uplinkPort: string | null;
+  /** Other addresses of the same box (merged devices). */
+  otherIps?: string[];
 };
 
 export type MapSubnet = { id: number; cidr: string; name: string; vlan: number | null };
@@ -62,7 +64,7 @@ function deviceNode(d: MapDevice, sub: string | undefined, children: MapNode[] =
     kind: d.kind,
     label: nameOf(d),
     sub,
-    detail: [d.ip, d.hostname && d.hostname.split(".")[0] !== nameOf(d) ? d.hostname : null, d.mac, d.vendor, d.status === "up" && d.latencyMs !== null ? `${Number(d.latencyMs.toFixed(1))} ms` : null].filter((x): x is string => Boolean(x)),
+    detail: [d.ip, ...(d.otherIps ?? []).map((ip) => `also ${ip}`), d.hostname && d.hostname.split(".")[0] !== nameOf(d) ? d.hostname : null, d.mac, d.vendor, d.status === "up" && d.latencyMs !== null ? `${Number(d.latencyMs.toFixed(1))} ms` : null].filter((x): x is string => Boolean(x)),
     status: statusOf(d),
     href: `/devices/${d.id}`,
     children,

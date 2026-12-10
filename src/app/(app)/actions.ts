@@ -4,17 +4,18 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { DEVICE_KINDS, devices, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
+import { DEVICE_KINDS, deviceSsh, devices, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
 import { endSession, requireUser } from "@/lib/auth";
 import { JOB_NAMES, type JobName } from "@/lib/job-defs";
 import { SCAN_INTERVALS } from "@/lib/format";
 import { config } from "@/lib/config";
 import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
-import { saveSettings } from "@/lib/settings-store";
+import { encrypt, saveSettings } from "@/lib/settings-store";
+import { backupDevice } from "@/lib/ssh";
 import { fetchComputers } from "@/poller/ad";
 import { fetchUnifi } from "@/poller/unifi";
-import { clearSubnetCache, displayName, logEvent, subnetFor, upsertDevice } from "@/poller/inventory";
+import { clearSubnetCache, displayName, logEvent, releaseOrphanAddresses, subnetFor, upsertDevice } from "@/poller/inventory";
 import { getSystem } from "@/poller/snmp";
 
 /** `values` echoes what was submitted so a form that fails validation keeps what the user typed. */
@@ -131,10 +132,23 @@ export async function deleteDevice(id: number) {
   const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
   if (d) {
     await db().delete(devices).where(eq(devices.id, id));
+    await releaseOrphanAddresses();
     await logEvent({ label: displayName(d), type: "changed", message: `${displayName(d)} (${d.ip}) deleted from the portal` });
   }
   revalidatePath("/devices");
   redirect("/devices");
+}
+
+/** Splits a merged address back out into its own device; automatic merging leaves it alone after this. */
+export async function separateAddress(id: number) {
+  await requireUser();
+  const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
+  if (!d?.mergedIntoId) return;
+  const parent = (await db().select().from(devices).where(eq(devices.id, d.mergedIntoId)).limit(1))[0];
+  await db().update(devices).set({ mergedIntoId: null, noMerge: true }).where(eq(devices.id, id));
+  await logEvent({ deviceId: id, label: displayName(d), type: "changed", message: `${d.ip} separated from ${parent ? displayName(parent) : "its device"} in the portal` });
+  revalidatePath("/devices");
+  revalidatePath(`/devices/${d.mergedIntoId}`);
 }
 
 /** Deletes devices not seen for `days` days (never-seen ones count from when they were added). */
@@ -145,6 +159,7 @@ export async function removeStaleDevices(days: number): Promise<number> {
     .delete(devices)
     .where(or(lt(devices.lastSeenAt, cutoff), and(isNull(devices.lastSeenAt), lt(devices.firstSeenAt, cutoff))))
     .returning({ id: devices.id });
+  if (removed.length) await releaseOrphanAddresses();
   if (removed.length) await logEvent({ label: "Cleanup", type: "changed", message: `${removed.length} devices not seen for ${days}+ days deleted from the portal` });
   revalidatePath("/devices");
   return removed.length;
@@ -325,4 +340,73 @@ export async function saveSettingsSection(section: SettingSection, _: FormState,
     if (configured) await requestJob(section);
   }
   return { ok: "Saved. Changes apply within a few seconds.", values };
+}
+
+/* ------------------------------ SSH and configuration backups ------------------------------ */
+
+/** Saves a device's SSH login and backup settings. Empty secret fields keep what is saved. */
+export async function saveSshSettings(id: number, _: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const fieldErrors: Record<string, string> = {};
+  const port = Number(field(fd, "port") || 22);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fieldErrors.port = "Ports run from 1 to 65535.";
+  const username = field(fd, "username");
+  const password = String(fd.get("password") ?? "");
+  const privateKey = String(fd.get("privateKey") ?? "").trim();
+  const passphrase = String(fd.get("passphrase") ?? "");
+  const enablePassword = String(fd.get("enablePassword") ?? "");
+  const backupEnabled = fd.get("backupEnabled") === "on";
+  const backupCommands = String(fd.get("backupCommands") ?? "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join("\n");
+  if (privateKey && !/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey)) fieldErrors.privateKey = "Paste the whole key, including the BEGIN and END lines.";
+  const existing = (await db().select().from(deviceSsh).where(eq(deviceSsh.deviceId, id)).limit(1))[0];
+  const hasSecret = Boolean(password || privateKey || existing?.password || existing?.privateKey);
+  if (backupEnabled && !username) fieldErrors.username = "Backups need a username.";
+  else if (backupEnabled && !hasSecret) fieldErrors.password = "Backups need a password or a private key.";
+  if (Object.keys(fieldErrors).length) return { fieldErrors, values: echo(fd, ["password", "privateKey", "passphrase", "enablePassword"]) };
+
+  const set = {
+    port,
+    username,
+    backupEnabled,
+    backupCommands,
+    updatedAt: new Date(),
+    ...(password ? { password: encrypt(password) } : {}),
+    ...(privateKey ? { privateKey: encrypt(privateKey), passphrase: passphrase ? encrypt(passphrase) : null } : passphrase ? { passphrase: encrypt(passphrase) } : {}),
+    ...(enablePassword ? { enablePassword: encrypt(enablePassword) } : {}),
+  };
+  await db().insert(deviceSsh).values({ deviceId: id, ...set }).onConflictDoUpdate({ target: deviceSsh.deviceId, set });
+  // First backup right away instead of waiting for tomorrow's run.
+  if (backupEnabled && !existing?.lastBackupAt) await requestJob("config-backup");
+  revalidatePath(`/devices/${id}`);
+  return { ok: backupEnabled && !existing?.lastBackupAt ? "Saved. The first backup starts in a few seconds." : "Saved." };
+}
+
+/** Removes the saved SSH login (username, password, key). Backups stop until a new one is saved. */
+export async function forgetSshLogin(id: number) {
+  await requireUser();
+  await db()
+    .update(deviceSsh)
+    .set({ username: "", password: null, privateKey: null, passphrase: null, enablePassword: null, backupEnabled: false, updatedAt: new Date() })
+    .where(eq(deviceSsh.deviceId, id));
+  revalidatePath(`/devices/${id}`);
+}
+
+/** Forgets the saved host key, so the next connection trusts whatever key the device presents. */
+export async function forgetHostKey(id: number) {
+  const user = await requireUser();
+  const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
+  await db().update(deviceSsh).set({ hostKey: null, hostKeySavedAt: null }).where(eq(deviceSsh.deviceId, id));
+  if (d) await logEvent({ deviceId: id, label: displayName(d), type: "access", message: `Saved SSH host key cleared by ${user.username}` });
+  revalidatePath(`/devices/${id}`);
+}
+
+export async function backupNow(id: number): Promise<FormState> {
+  await requireUser();
+  const r = await backupDevice(id);
+  revalidatePath(`/devices/${id}`);
+  return r.ok ? { ok: r.message } : { error: r.message };
 }

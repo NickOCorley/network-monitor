@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, events, jobs, subnets } from "@/db/schema";
 import { Empty, Page, PageHead, Panel, Stat, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
@@ -28,16 +28,18 @@ export default async function Dashboard() {
       down: sql<number>`count(*) filter (where ${devices.monitored} and ${devices.status} = 'down')::int`,
       newToday: sql<number>`count(*) filter (where ${devices.firstSeenAt} > now() - interval '24 hours')::int`,
     })
-    .from(devices);
+    .from(devices)
+    .where(isNull(devices.mergedIntoId));
   const kinds = await db()
     .select({ kind: devices.kind, n: sql<number>`count(*)::int` })
     .from(devices)
+    .where(isNull(devices.mergedIntoId))
     .groupBy(devices.kind)
     .orderBy(desc(sql`count(*)`));
   const downList = await db()
     .select()
     .from(devices)
-    .where(and(eq(devices.monitored, true), eq(devices.status, "down")))
+    .where(and(eq(devices.monitored, true), eq(devices.status, "down"), isNull(devices.mergedIntoId)))
     .orderBy(asc(devices.statusChangedAt));
   const recent = await db().select().from(events).orderBy(desc(events.at)).limit(12);
   const subnetRows = await db()
@@ -74,10 +76,10 @@ export default async function Dashboard() {
       ) : null}
 
       <div style={s.grid(150, space.md)}>
-        <Stat label="Devices up" value={c.up} detail={`of ${c.monitored} monitored`} tone="ok" href="/devices?status=up" />
-        <Stat label="Devices down" value={c.down} detail={c.down ? "need attention" : "all clear"} tone={c.down ? "bad" : undefined} href="/devices?status=down" />
-        <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored`} href="/devices" />
-        <Stat label="New in 24 h" value={c.newToday} detail="found by scans and syncs" href="/events?type=new" />
+        <Stat label="Devices up" value={c.up} detail={`of ${c.monitored} monitored`} tone="ok" icon="up" href="/devices?status=up" />
+        <Stat label="Devices down" value={c.down} detail={c.down ? "need attention" : "all clear"} tone={c.down ? "bad" : "ok"} icon="down" href="/devices?status=down" />
+        <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored`} tone="accent" icon="devices" href="/devices" />
+        <Stat label="New in 24 h" value={c.newToday} detail="found by scans and syncs" tone="info" icon="new" href="/events?type=new" />
       </div>
 
       {failing.length ? (

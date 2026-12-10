@@ -36,6 +36,8 @@ const OID = {
   dot1qTpFdbPort: "1.3.6.1.2.1.17.7.1.2.2.1.2",
   // ARP
   ipNetToMediaPhysAddress: "1.3.6.1.2.1.4.22.1.2",
+  // ipAddrTable: the device's own addresses → interface index
+  ipAdEntIfIndex: "1.3.6.1.2.1.4.20.1.2",
 } as const;
 
 type Session = ReturnType<typeof snmp.createSession>;
@@ -265,6 +267,19 @@ export async function getFdb(ip: string, p: Credentials, timeout = 4000): Promis
       const mac = macFromBytes(parts);
       const port = toNumber(v);
       if (mac && port) out.push({ mac, vlan: null, ifIndex: toIfIndex(port) });
+    }
+    return out;
+  });
+}
+
+/** The device's own IPv4 addresses and the interface each lives on (ipAddrTable). */
+export async function getOwnAddresses(ip: string, p: Credentials, timeout = 4000): Promise<{ ip: string; ifIndex: number }[]> {
+  return withSession(ip, p, timeout, async (s) => {
+    const rows = await walk(s, OID.ipAdEntIfIndex);
+    const out: { ip: string; ifIndex: number }[] = [];
+    for (const [idx, v] of rows) {
+      const n = toNumber(v);
+      if (idx.split(".").length === 4 && n !== null) out.push({ ip: idx, ifIndex: n });
     }
     return out;
   });

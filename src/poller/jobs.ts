@@ -4,17 +4,18 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { devices, events, fdbEntries, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
+import { deviceSsh, devices, events, fdbEntries, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
 import { updateOui } from "@/lib/oui";
+import { backupDevice } from "@/lib/ssh";
 import { fetchComputers } from "./ad";
 import { readArpTable } from "./arp";
 import { forwardLookup, reverseLookup } from "./dns";
-import { displayName, logEvent, removeSource, upsertDevice } from "./inventory";
+import { displayName, logEvent, removeSource, upsertDevice, inferKind, mergeAddresses, releaseOrphanAddresses } from "./inventory";
 import { nbstat } from "./netbios";
 import { probe } from "./probe";
-import { getArp, getFdb, getInterfaces, getSystem } from "./snmp";
+import { getArp, getFdb, getInterfaces, getSystem, getOwnAddresses } from "./snmp";
 import { fetchUnifi } from "./unifi";
 
 const minutes = (n: number) => n * 60_000;
@@ -25,7 +26,8 @@ const ago = (ms: number) => new Date(Date.now() - ms);
 /* ------------------------------------------------------------------ */
 
 export async function pingAll(): Promise<string> {
-  const list = await db().select().from(devices).where(eq(devices.monitored, true));
+  // Merged addresses are covered by their device.
+  const list = await db().select().from(devices).where(and(eq(devices.monitored, true), isNull(devices.mergedIntoId)));
   const now = new Date();
   const results = await mapLimit(list, config.scanConcurrency, async (d) => ({ d, r: await probe(d.ip) }));
 
@@ -170,21 +172,26 @@ export async function ouiUpdate(): Promise<string> {
 /* SNMP                                                                 */
 /* ------------------------------------------------------------------ */
 
-/** Tries each SNMP profile against devices that don't have one yet (once a day per device). */
-export async function snmpDiscover(): Promise<string> {
+/**
+ * Tries each SNMP profile against devices that don't have one yet: once a day per device on the
+ * schedule, or every device straight away when run by hand (after SNMP was just turned on somewhere).
+ */
+export async function snmpDiscover({ retryAll = false }: { retryAll?: boolean } = {}): Promise<string> {
   const profiles = await db().select().from(snmpProfiles).orderBy(asc(snmpProfiles.priority), asc(snmpProfiles.id));
   if (!profiles.length) return "No SNMP profiles configured";
   const candidates = await db()
     .select()
     .from(devices)
-    .where(and(isNull(devices.snmpProfileId), eq(devices.status, "up"), or(isNull(devices.snmpTriedAt), lt(devices.snmpTriedAt, ago(minutes(24 * 60))))));
+    .where(and(isNull(devices.snmpProfileId), isNull(devices.mergedIntoId), eq(devices.status, "up"), retryAll ? undefined : or(isNull(devices.snmpTriedAt), lt(devices.snmpTriedAt, ago(minutes(24 * 60))))));
 
   let found = 0;
   await mapLimit(candidates, 16, async (d) => {
+    let answered = false;
     for (const p of profiles) {
       try {
         const sys = await getSystem(d.ip, p, 1500);
         found++;
+        answered = true;
         await upsertDevice(d.ip, "snmp", {
           set: { snmpProfileId: p.id, snmpPolledAt: new Date(), snmpError: null, ...sys },
           fill: { hostname: sys.sysName ? sys.sysName.toLowerCase() : undefined },
@@ -194,9 +201,11 @@ export async function snmpDiscover(): Promise<string> {
         // try the next profile
       }
     }
-    await db().update(devices).set({ snmpTriedAt: new Date() }).where(eq(devices.id, d.id));
+    // Infrastructure that doesn't answer is worth a note on its page; most PCs never run SNMP.
+    const note = answered ? {} : { snmpError: `No answer to SNMP (tried ${profiles.map((p) => p.name).join(", ")}). The device may not allow SNMP from this monitor's address.` };
+    await db().update(devices).set({ snmpTriedAt: new Date(), ...note }).where(eq(devices.id, d.id));
   });
-  return `${candidates.length} tried · ${found} answered`;
+  return `${candidates.length} tried · ${found} answered${retryAll ? " (retried every device)" : ""}`;
 }
 
 /** System info + interface counters for every SNMP device. Computes bits/second from counter deltas. */
@@ -205,21 +214,21 @@ export async function snmpPoll(): Promise<string> {
     .select({ d: devices, p: snmpProfiles })
     .from(devices)
     .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
-    .where(ne(devices.status, "down"));
+    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId)));
 
   let ok = 0;
   let failed = 0;
+  const addressSets: string[][] = [];
   await mapLimit(rows, 8, async ({ d, p }) => {
     try {
       const sys = await getSystem(d.ip, p, 3000);
       if (d.uptimeSec !== null && sys.uptimeSec !== null && sys.uptimeSec + 60 < d.uptimeSec) {
         await logEvent({ deviceId: d.id, label: displayName(d), type: "changed", severity: "warn", message: `${displayName(d)} restarted (SNMP uptime reset)` });
       }
-      await db()
-        .update(devices)
-        .set({ ...sys, snmpPolledAt: new Date(), snmpError: null })
-        .where(eq(devices.id, d.id));
+      // Through upsertDevice so the type is re-inferred from what the device reports now.
+      await upsertDevice(d.ip, "snmp", { set: { ...sys, snmpPolledAt: new Date(), snmpError: null } });
       await pollInterfaces(d, p);
+      addressSets.push(await fillOwnMacs(d, p));
       ok++;
     } catch (err) {
       failed++;
@@ -229,7 +238,29 @@ export async function snmpPoll(): Promise<string> {
         .where(eq(devices.id, d.id));
     }
   });
-  return `${rows.length} devices · ${ok} ok · ${failed} failed`;
+  // One at a time, after polling: two addresses of the same box are often polled in parallel.
+  let merged = 0;
+  for (const ips of addressSets) merged += await mergeAddresses(ips);
+  await fillVendors();
+  return `${rows.length} devices · ${ok} ok · ${failed} failed${merged ? ` · ${merged} addresses merged into their device` : ""}`;
+}
+
+/**
+ * Fills the device's own MAC from the interface each of its addresses lives on, and returns those
+ * addresses for merging. Covers devices that
+ * are never in anyone's ARP table as seen from here (a gateway across Docker NAT), and the other
+ * addresses of the same box (a firewall's VLAN interfaces).
+ */
+async function fillOwnMacs(d: Device, p: typeof snmpProfiles.$inferSelect): Promise<string[]> {
+  const own = await getOwnAddresses(d.ip, p).catch(() => []);
+  if (!own.length) return [];
+  const macByIf = new Map((await db().select({ ifIndex: interfaces.ifIndex, mac: interfaces.mac }).from(interfaces).where(eq(interfaces.deviceId, d.id))).map((i) => [i.ifIndex, i.mac]));
+  for (const a of own) {
+    const mac = macByIf.get(a.ifIndex);
+    if (mac) await db().update(devices).set({ mac }).where(and(eq(devices.ip, a.ip), isNull(devices.mac)));
+  }
+  // The same box seen at several addresses (a firewall's VLAN interfaces) becomes one device.
+  return [d.ip, ...own.map((a) => a.ip)];
 }
 
 async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
@@ -293,7 +324,7 @@ export async function snmpTables(): Promise<string> {
     .select({ d: devices, p: snmpProfiles })
     .from(devices)
     .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
-    .where(and(ne(devices.status, "down"), inArray(devices.kind, ["switch", "router", "firewall"])));
+    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId)));
 
   let macs = 0;
   let arpFilled = 0;
@@ -335,14 +366,20 @@ export async function snmpTables(): Promise<string> {
   return `${rows.length} devices · ${macs} MACs learned · ${arpFilled} MACs filled from ARP · ${located} devices located`;
 }
 
+/** Vendors for MACs learned from ARP and interface tables, and a type guess for devices still "unknown". */
 async function fillVendors() {
   const list = await db()
-    .select({ id: devices.id, mac: devices.mac })
+    .select()
     .from(devices)
-    .where(and(isNotNull(devices.mac), isNull(devices.vendor)));
+    .where(and(isNotNull(devices.mac), or(isNull(devices.vendor), and(eq(devices.kind, "unknown"), eq(devices.kindLocked, false)))));
   for (const d of list) {
-    const v = vendorFromMac(d.mac);
-    if (v) await db().update(devices).set({ vendor: v }).where(eq(devices.id, d.id));
+    const vendor = d.vendor ?? vendorFromMac(d.mac);
+    const kind = d.kind === "unknown" && !d.kindLocked ? inferKind({ ...d, vendor }) : null;
+    if (vendor === d.vendor && !kind) continue;
+    await db()
+      .update(devices)
+      .set({ ...(vendor !== d.vendor ? { vendor } : {}), ...(kind ? { kind } : {}) })
+      .where(eq(devices.id, d.id));
   }
 }
 
@@ -496,7 +533,34 @@ export async function prune(): Promise<string> {
       await logEvent({ label: displayName(d), type: "changed", severity: "info", message: `${displayName(d)} (${d.ip}) removed: not seen for ${config.autoRemoveDays} days` });
       removed++;
     }
+    if (removed) await releaseOrphanAddresses();
   }
   return `Samples older than ${config.retentionDays} days pruned · ${removed} stale devices removed`;
 }
 
+
+/* ------------------------------ Configuration backups ------------------------------ */
+
+/** Backs up every device that has backups turned on, two at a time. */
+export async function configBackupAll(): Promise<string> {
+  const rows = await db().select({ deviceId: deviceSsh.deviceId }).from(deviceSsh).where(eq(deviceSsh.backupEnabled, true));
+  if (!rows.length) return "No devices have backups turned on";
+  let changed = 0;
+  let same = 0;
+  const failed: string[] = [];
+  const queue = [...rows];
+  await Promise.all(
+    [0, 1].map(async () => {
+      for (let r = queue.shift(); r; r = queue.shift()) {
+        const res = await backupDevice(r.deviceId).catch((err: Error) => ({ ok: false, message: err.message, changed: false }));
+        if (!res.ok) failed.push(String(r.deviceId));
+        else if (res.changed) changed++;
+        else same++;
+      }
+    }),
+  );
+  const parts = [`${rows.length} device${rows.length === 1 ? "" : "s"}`, `${changed} changed`, `${same} unchanged`];
+  if (failed.length) parts.push(`${failed.length} failed (see each device's page)`);
+  if (failed.length === rows.length) throw new Error(parts.join(" · "));
+  return parts.join(" · ");
+}
