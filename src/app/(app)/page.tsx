@@ -1,0 +1,215 @@
+import Link from "next/link";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { devices, events, jobs, subnets } from "@/db/schema";
+import { Empty, Page, PageHead, Panel, Stat, StatusPill, TableWrap, mono, rowLink, td, th } from "@/components/bits";
+import { EventList } from "@/components/event-list";
+import { AutoRefresh } from "@/components/auto-refresh";
+import { requireUser } from "@/lib/auth";
+import { kindLabels, timeAgo } from "@/lib/format";
+import { jobDefs, JOB_NAMES } from "@/lib/job-defs";
+import { ipSortKey } from "@/lib/net";
+import { displayName } from "@/poller/inventory";
+import { Badge, Button } from "@/ui/components";
+import { Notice } from "@/ui/notice";
+import { color, s, space } from "@/ui/theme";
+
+export default async function Dashboard() {
+  await requireUser();
+  const now = Date.now();
+
+  const [counts] = await db()
+    .select({
+      total: sql<number>`count(*)::int`,
+      monitored: sql<number>`count(*) filter (where ${devices.monitored})::int`,
+      up: sql<number>`count(*) filter (where ${devices.monitored} and ${devices.status} = 'up')::int`,
+      down: sql<number>`count(*) filter (where ${devices.monitored} and ${devices.status} = 'down')::int`,
+      newToday: sql<number>`count(*) filter (where ${devices.firstSeenAt} > now() - interval '24 hours')::int`,
+    })
+    .from(devices);
+  const kinds = await db()
+    .select({ kind: devices.kind, n: sql<number>`count(*)::int` })
+    .from(devices)
+    .groupBy(devices.kind)
+    .orderBy(desc(sql`count(*)`));
+  const downList = await db()
+    .select()
+    .from(devices)
+    .where(and(eq(devices.monitored, true), eq(devices.status, "down")))
+    .orderBy(asc(devices.statusChangedAt));
+  const recent = await db().select().from(events).orderBy(desc(events.at)).limit(15);
+  const subnetRows = await db()
+    .select({
+      s: subnets,
+      total: sql<number>`count(${devices.id})::int`,
+      up: sql<number>`count(${devices.id}) filter (where ${devices.status} = 'up')::int`,
+    })
+    .from(subnets)
+    .leftJoin(devices, eq(devices.subnetId, subnets.id))
+    .groupBy(subnets.id);
+  subnetRows.sort((a, b) => ipSortKey(a.s.cidr.split("/")[0]!) - ipSortKey(b.s.cidr.split("/")[0]!));
+  const jobRows = new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
+
+  const c = counts ?? { total: 0, monitored: 0, up: 0, down: 0, newToday: 0 };
+  const failing = JOB_NAMES.filter((n) => jobDefs[n].enabled() && jobRows.get(n)?.ok === false);
+
+  return (
+    <Page>
+      <AutoRefresh seconds={30} />
+      <PageHead title="Dashboard" intro="Live state of everything the monitor knows about. Refreshes every 30 seconds." />
+
+      {c.total === 0 ? (
+        <Panel>
+          <Empty title="Nothing to monitor yet">
+            Add the subnets you want swept on the{" "}
+            <Link href="/subnets" style={s.link}>
+              Subnets
+            </Link>{" "}
+            page, or connect Active Directory and UniFi in the server&apos;s .env file. Devices appear here as they&apos;re found.
+          </Empty>
+        </Panel>
+      ) : null}
+
+      <div style={s.grid(150, space.md)}>
+        <Stat label="Devices up" value={c.up} detail={`of ${c.monitored} monitored`} tone="ok" href="/devices?status=up" />
+        <Stat label="Devices down" value={c.down} detail={c.down ? "need attention" : "all clear"} tone={c.down ? "bad" : undefined} href="/devices?status=down" />
+        <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored`} href="/devices" />
+        <Stat label="New in 24 h" value={c.newToday} detail="found by scans and syncs" href="/events?type=new" />
+      </div>
+
+      {failing.length ? (
+        <Notice
+          tone="warn"
+          title="A background job is failing"
+          action={
+            <Link href="/settings" style={s.link}>
+              See details
+            </Link>
+          }
+        >
+          {failing.map((n) => jobDefs[n].label).join(", ")}
+        </Notice>
+      ) : null}
+
+      <div style={{ ...s.grid(420, space.lg), alignItems: "start" }}>
+        <Panel title={`Down (${downList.length})`} pad={false} actions={downList.length ? <Badge tone="bad">{downList.length} down</Badge> : c.monitored ? <Badge tone="ok">All up</Badge> : null}>
+          {downList.length === 0 ? (
+            <Empty title="Everything monitored is responding" />
+          ) : (
+            <TableWrap>
+              <thead>
+                <tr>
+                  <th style={th}>Device</th>
+                  <th style={th}>IP</th>
+                  <th style={th}>Down since</th>
+                </tr>
+              </thead>
+              <tbody>
+                {downList.map((d) => (
+                  <tr key={d.id}>
+                    <td style={td}>
+                      <Link href={`/devices/${d.id}`} style={rowLink}>
+                        {displayName(d)}
+                      </Link>
+                      <div style={s.small}>{kindLabels[d.kind]}</div>
+                    </td>
+                    <td style={{ ...td, ...mono }}>{d.ip}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }}>{timeAgo(d.statusChangedAt, now)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </TableWrap>
+          )}
+        </Panel>
+
+        <Panel
+          title="Recent events"
+          pad={false}
+          actions={
+            <Link href="/events" style={{ ...s.small, color: color.link, fontWeight: 600 }}>
+              All events
+            </Link>
+          }
+        >
+          <EventList events={recent} now={now} />
+        </Panel>
+
+        <Panel
+          title="Subnets"
+          pad={false}
+          actions={
+            <Link href="/subnets" style={{ ...s.small, color: color.link, fontWeight: 600 }}>
+              Manage
+            </Link>
+          }
+        >
+          {subnetRows.length === 0 ? (
+            <Empty title="No subnets yet">
+              <Button href="/subnets" variant="secondary" style={{ marginTop: 8 }}>
+                Add a subnet
+              </Button>
+            </Empty>
+          ) : (
+            <TableWrap>
+              <thead>
+                <tr>
+                  <th style={th}>Network</th>
+                  <th style={th}>Up / known</th>
+                  <th style={th}>Last scan</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subnetRows.map(({ s: sn, total, up }) => (
+                  <tr key={sn.id}>
+                    <td style={td}>
+                      <Link href={`/devices?subnet=${sn.id}`} style={{ ...rowLink, ...mono }}>
+                        {sn.cidr}
+                      </Link>
+                      {sn.name ? <div style={s.small}>{sn.name}</div> : null}
+                    </td>
+                    <td style={{ ...td, fontVariantNumeric: "tabular-nums" }}>
+                      {up} / {total}
+                    </td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }}>{sn.scanEnabled ? timeAgo(sn.lastScanAt, now) : "Paused"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </TableWrap>
+          )}
+        </Panel>
+
+        <Panel title="By type" pad={false}>
+          {kinds.length === 0 ? (
+            <Empty title="No devices yet" />
+          ) : (
+            <TableWrap>
+              <tbody>
+                {kinds.map((k) => (
+                  <tr key={k.kind}>
+                    <td style={td}>
+                      <Link href={`/devices?kind=${k.kind}`} style={rowLink}>
+                        {kindLabels[k.kind] ?? k.kind}
+                      </Link>
+                    </td>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{k.n}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </TableWrap>
+          )}
+        </Panel>
+      </div>
+      <StatusLegend />
+    </Page>
+  );
+}
+
+function StatusLegend() {
+  return (
+    <p style={{ ...s.small, ...s.row(space.sm) }}>
+      <StatusPill status="up" /> answered the last check
+      <StatusPill status="down" /> missed the last checks
+      <StatusPill status="unknown" /> not checked yet
+    </p>
+  );
+}

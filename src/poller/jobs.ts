@@ -1,0 +1,451 @@
+/**
+ * Background jobs. Each returns a one-line summary that the Settings page shows.
+ * Scheduling lives in ./scheduler.ts.
+ */
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { devices, events, fdbEntries, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
+import { config } from "@/lib/config";
+import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
+import { fetchComputers } from "./ad";
+import { forwardLookup, reverseLookup } from "./dns";
+import { displayName, logEvent, removeSource, upsertDevice } from "./inventory";
+import { probe } from "./probe";
+import { getArp, getFdb, getInterfaces, getSystem } from "./snmp";
+import { fetchUnifi } from "./unifi";
+
+const minutes = (n: number) => n * 60_000;
+const ago = (ms: number) => new Date(Date.now() - ms);
+
+/* ------------------------------------------------------------------ */
+/* Ping                                                                 */
+/* ------------------------------------------------------------------ */
+
+export async function pingAll(): Promise<string> {
+  const list = await db().select().from(devices).where(eq(devices.monitored, true));
+  const now = new Date();
+  const results = await mapLimit(list, config.scanConcurrency, async (d) => ({ d, r: await probe(d.ip) }));
+
+  let up = 0;
+  let down = 0;
+  for (const { d, r } of results) {
+    if (r.up) {
+      up++;
+      await db()
+        .update(devices)
+        .set({
+          status: "up",
+          failCount: 0,
+          latencyMs: r.latencyMs,
+          lastSeenAt: now,
+          lastCheckedAt: now,
+          ...(d.status !== "up" ? { statusChangedAt: now } : {}),
+        })
+        .where(eq(devices.id, d.id));
+      if (d.status === "down") {
+        await logEvent({ deviceId: d.id, label: displayName(d), type: "up", severity: "ok", message: `${displayName(d)} (${d.ip}) is back up` });
+      }
+    } else {
+      const fails = d.failCount + 1;
+      const goesDown = fails >= config.downAfterFails && d.status !== "down";
+      if (fails >= config.downAfterFails) down++;
+      await db()
+        .update(devices)
+        .set({ failCount: fails, lastCheckedAt: now, latencyMs: null, ...(goesDown ? { status: "down", statusChangedAt: now } : {}) })
+        .where(eq(devices.id, d.id));
+      if (goesDown) {
+        await logEvent({ deviceId: d.id, label: displayName(d), type: "down", severity: "bad", message: `${displayName(d)} (${d.ip}) is not responding` });
+      }
+    }
+  }
+  if (results.length) {
+    await db()
+      .insert(pingSamples)
+      .values(results.map(({ d, r }) => ({ deviceId: d.id, at: now, latencyMs: r.up ? r.latencyMs : null })));
+  }
+  return `${list.length} checked · ${up} up · ${down} down`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Subnet sweep                                                         */
+/* ------------------------------------------------------------------ */
+
+export async function scanSubnet(subnet: Subnet): Promise<string> {
+  const started = Date.now();
+  const cidr = parseCidr(subnet.cidr);
+  if (!cidr) throw new Error(`Invalid CIDR ${subnet.cidr}`);
+  const hosts = cidrHosts(cidr);
+  const now = new Date();
+
+  const alive = (await mapLimit(hosts, config.scanConcurrency, async (ip) => ({ ip, r: await probe(ip) }))).filter((x) => x.r.up);
+  let added = 0;
+  await mapLimit(alive, 16, async ({ ip, r }) => {
+    const hostname = await reverseLookup(ip);
+    const { created } = await upsertDevice(ip, "scan", { fill: { hostname }, up: true, latencyMs: r.latencyMs });
+    if (created) added++;
+    else await db().update(devices).set({ lastSeenAt: now }).where(eq(devices.ip, ip));
+  });
+
+  const ms = Date.now() - started;
+  await db()
+    .update(subnets)
+    .set({ lastScanAt: now, lastScanFound: alive.length, lastScanMs: ms })
+    .where(eq(subnets.id, subnet.id));
+  return `${subnet.cidr}: ${alive.length} responding, ${added} new (${Math.round(ms / 1000)}s)`;
+}
+
+/** Scans every subnet that is due (or was asked for with "Scan now"), one at a time. */
+export async function scanDueSubnets(): Promise<string | null> {
+  const list = await db().select().from(subnets).orderBy(asc(subnets.id));
+  const due = list.filter((s) => {
+    if (s.scanRequestedAt && (!s.lastScanAt || s.scanRequestedAt > s.lastScanAt)) return true;
+    if (!s.scanEnabled) return false;
+    return !s.lastScanAt || Date.now() - s.lastScanAt.getTime() >= minutes(s.scanIntervalMin);
+  });
+  if (!due.length) return null;
+  const out: string[] = [];
+  for (const s of due) {
+    try {
+      out.push(await scanSubnet(s));
+    } catch (err) {
+      out.push(`${s.cidr}: ${(err as Error).message}`);
+      await db().update(subnets).set({ lastScanAt: new Date() }).where(eq(subnets.id, s.id));
+    }
+  }
+  return out.join(" · ");
+}
+
+/* ------------------------------------------------------------------ */
+/* SNMP                                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Tries each SNMP profile against devices that don't have one yet (once a day per device). */
+export async function snmpDiscover(): Promise<string> {
+  const profiles = await db().select().from(snmpProfiles).orderBy(asc(snmpProfiles.priority), asc(snmpProfiles.id));
+  if (!profiles.length) return "No SNMP profiles configured";
+  const candidates = await db()
+    .select()
+    .from(devices)
+    .where(and(isNull(devices.snmpProfileId), eq(devices.status, "up"), or(isNull(devices.snmpTriedAt), lt(devices.snmpTriedAt, ago(minutes(24 * 60))))));
+
+  let found = 0;
+  await mapLimit(candidates, 16, async (d) => {
+    for (const p of profiles) {
+      try {
+        const sys = await getSystem(d.ip, p, 1500);
+        found++;
+        await upsertDevice(d.ip, "snmp", {
+          set: { snmpProfileId: p.id, snmpPolledAt: new Date(), snmpError: null, ...sys },
+          fill: { hostname: sys.sysName ? sys.sysName.toLowerCase() : undefined },
+        });
+        break;
+      } catch {
+        // try the next profile
+      }
+    }
+    await db().update(devices).set({ snmpTriedAt: new Date() }).where(eq(devices.id, d.id));
+  });
+  return `${candidates.length} tried · ${found} answered`;
+}
+
+/** System info + interface counters for every SNMP device. Computes bits/second from counter deltas. */
+export async function snmpPoll(): Promise<string> {
+  const rows = await db()
+    .select({ d: devices, p: snmpProfiles })
+    .from(devices)
+    .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
+    .where(ne(devices.status, "down"));
+
+  let ok = 0;
+  let failed = 0;
+  await mapLimit(rows, 8, async ({ d, p }) => {
+    try {
+      const sys = await getSystem(d.ip, p, 3000);
+      if (d.uptimeSec !== null && sys.uptimeSec !== null && sys.uptimeSec + 60 < d.uptimeSec) {
+        await logEvent({ deviceId: d.id, label: displayName(d), type: "changed", severity: "warn", message: `${displayName(d)} restarted (SNMP uptime reset)` });
+      }
+      await db()
+        .update(devices)
+        .set({ ...sys, snmpPolledAt: new Date(), snmpError: null })
+        .where(eq(devices.id, d.id));
+      await pollInterfaces(d, p);
+      ok++;
+    } catch (err) {
+      failed++;
+      await db()
+        .update(devices)
+        .set({ snmpError: (err as Error).message.slice(0, 300) })
+        .where(eq(devices.id, d.id));
+    }
+  });
+  return `${rows.length} devices · ${ok} ok · ${failed} failed`;
+}
+
+async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
+  const now = new Date();
+  const rows = await getInterfaces(d.ip, p);
+  const prev = new Map((await db().select().from(interfaces).where(eq(interfaces.deviceId, d.id))).map((i) => [i.ifIndex, i]));
+  const samples: (typeof interfaceSamples.$inferInsert)[] = [];
+
+  for (const r of rows) {
+    const old = prev.get(r.ifIndex);
+    const rate = (cur: number | null, before: number | null | undefined): number | null => {
+      if (!old?.polledAt || cur === null || before === null || before === undefined) return null;
+      const secs = (now.getTime() - old.polledAt.getTime()) / 1000;
+      if (secs <= 0 || secs > 3600) return null;
+      let delta = cur - before;
+      if (delta < 0) {
+        if (r.hc) return null; // counter reset (reboot)
+        delta += 2 ** 32; // 32-bit wrap
+      }
+      return (delta * 8) / secs;
+    };
+    const values = {
+      name: r.name,
+      alias: r.alias,
+      descr: r.descr,
+      type: r.type,
+      speedMbps: r.speedMbps,
+      mac: r.mac,
+      adminUp: r.adminUp,
+      operUp: r.operUp,
+      inOctets: r.inOctets,
+      outOctets: r.outOctets,
+      inErrors: r.inErrors,
+      outErrors: r.outErrors,
+      inBps: rate(r.inOctets, old?.inOctets),
+      outBps: rate(r.outOctets, old?.outOctets),
+      polledAt: now,
+    };
+    let id: number;
+    if (old) {
+      await db().update(interfaces).set(values).where(eq(interfaces.id, old.id));
+      id = old.id;
+      prev.delete(r.ifIndex);
+    } else {
+      const ins = await db()
+        .insert(interfaces)
+        .values({ ...values, deviceId: d.id, ifIndex: r.ifIndex })
+        .returning({ id: interfaces.id });
+      id = ins[0]!.id;
+    }
+    if (values.inBps !== null || values.outBps !== null) samples.push({ interfaceId: id, at: now, inBps: values.inBps, outBps: values.outBps });
+  }
+  // Interfaces that disappeared (removed module, deleted VLAN interface).
+  if (prev.size) await db().delete(interfaces).where(inArray(interfaces.id, [...prev.values()].map((i) => i.id)));
+  if (samples.length) await db().insert(interfaceSamples).values(samples);
+}
+
+/** Forwarding tables (which MAC is on which switch port) and ARP tables (IP → MAC). */
+export async function snmpTables(): Promise<string> {
+  const rows = await db()
+    .select({ d: devices, p: snmpProfiles })
+    .from(devices)
+    .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
+    .where(and(ne(devices.status, "down"), inArray(devices.kind, ["switch", "router", "firewall"])));
+
+  let macs = 0;
+  let arpFilled = 0;
+  for (const { d, p } of rows) {
+    // ARP: fill in MACs for devices on other subnets (the monitor can only ARP its own).
+    try {
+      const arp = await getArp(d.ip, p);
+      for (const a of arp) {
+        const res = await db()
+          .update(devices)
+          .set({ mac: a.mac })
+          .where(and(eq(devices.ip, a.ip), isNull(devices.mac)))
+          .returning({ id: devices.id });
+        arpFilled += res.length;
+      }
+    } catch {
+      // not every device exposes ARP
+    }
+    if (d.kind !== "switch") continue;
+    try {
+      const fdb = await getFdb(d.ip, p);
+      const ports = new Map((await db().select({ ifIndex: interfaces.ifIndex, name: interfaces.name }).from(interfaces).where(eq(interfaces.deviceId, d.id))).map((i) => [i.ifIndex, i.name]));
+      await db().delete(fdbEntries).where(eq(fdbEntries.switchDeviceId, d.id));
+      if (fdb.length) {
+        await db()
+          .insert(fdbEntries)
+          .values(fdb.map((f) => ({ switchDeviceId: d.id, mac: f.mac, vlan: f.vlan, ifIndex: f.ifIndex, port: f.ifIndex !== null ? (ports.get(f.ifIndex) ?? `if${f.ifIndex}`) : null })));
+      }
+      macs += fdb.length;
+    } catch (err) {
+      await db()
+        .update(devices)
+        .set({ snmpError: `Forwarding table: ${(err as Error).message}`.slice(0, 300) })
+        .where(eq(devices.id, d.id));
+    }
+  }
+  await fillVendors();
+  const located = await locateFromFdb();
+  return `${rows.length} devices · ${macs} MACs learned · ${arpFilled} MACs filled from ARP · ${located} devices located`;
+}
+
+async function fillVendors() {
+  const list = await db()
+    .select({ id: devices.id, mac: devices.mac })
+    .from(devices)
+    .where(and(isNotNull(devices.mac), isNull(devices.vendor)));
+  for (const d of list) {
+    const v = vendorFromMac(d.mac);
+    if (v) await db().update(devices).set({ vendor: v }).where(eq(devices.id, d.id));
+  }
+}
+
+/**
+ * Picks each device's access port: of all the ports its MAC was learned on, the one with the fewest
+ * MACs (uplinks and trunks learn everything). UniFi's own answer wins when it's fresh.
+ */
+async function locateFromFdb(): Promise<number> {
+  const entries = await db().select().from(fdbEntries);
+  const perPort = new Map<string, number>();
+  for (const e of entries) {
+    const key = `${e.switchDeviceId}:${e.ifIndex}`;
+    perPort.set(key, (perPort.get(key) ?? 0) + 1);
+  }
+  const best = new Map<string, (typeof entries)[number]>();
+  for (const e of entries) {
+    const cur = best.get(e.mac);
+    const n = perPort.get(`${e.switchDeviceId}:${e.ifIndex}`) ?? 0;
+    if (!cur || n < (perPort.get(`${cur.switchDeviceId}:${cur.ifIndex}`) ?? 0)) best.set(e.mac, e);
+  }
+  const list = await db()
+    .select({ id: devices.id, mac: devices.mac, uplinkSeenAt: devices.uplinkSeenAt, sources: devices.sources })
+    .from(devices)
+    .where(isNotNull(devices.mac));
+  let n = 0;
+  for (const d of list) {
+    const e = best.get(d.mac!);
+    if (!e || e.switchDeviceId === d.id) continue;
+    // UniFi-reported locations are refreshed every few minutes; don't overwrite a fresh one.
+    if (d.sources.includes("unifi") && d.uplinkSeenAt && Date.now() - d.uplinkSeenAt.getTime() < minutes(60)) continue;
+    await db()
+      .update(devices)
+      .set({ uplinkDeviceId: e.switchDeviceId, uplinkPort: e.port, uplinkSeenAt: new Date() })
+      .where(eq(devices.id, d.id));
+    n++;
+  }
+  return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* UniFi                                                                */
+/* ------------------------------------------------------------------ */
+
+export async function unifiSync(): Promise<string> {
+  const { devices: uDevices, clients } = await fetchUnifi();
+  const now = new Date();
+  let created = 0;
+
+  for (const u of uDevices) {
+    if (!u.ip) continue;
+    const r = await upsertDevice(u.ip, "unifi", {
+      fill: { hostname: u.name, mac: u.mac },
+      set: { model: u.model, firmware: u.firmware, unifiId: u.id, unifiState: u.state, unifiClients: u.clients, unifiSeenAt: now, unifiKind: u.kind, ...(u.uptimeSec ? { uptimeSec: u.uptimeSec } : {}) },
+    });
+    if (r.created) created++;
+  }
+
+  // Clients enrich devices we already know about (MAC, name, which AP / switch port).
+  const known = await db().select({ id: devices.id, ip: devices.ip, mac: devices.mac }).from(devices);
+  const byIp = new Map(known.map((d) => [d.ip, d]));
+  const byMac = new Map(known.filter((d) => d.mac).map((d) => [d.mac!, d.id]));
+  const byUnifiId = new Map(
+    (await db().select({ id: devices.id, unifiId: devices.unifiId }).from(devices).where(isNotNull(devices.unifiId))).map((d) => [d.unifiId!, d.id]),
+  );
+  let enriched = 0;
+  for (const c of clients) {
+    const d = c.ip ? byIp.get(c.ip) : undefined;
+    if (!d) continue;
+    const uplinkId = (c.uplinkMac && byMac.get(c.uplinkMac)) || (c.uplinkDeviceId && byUnifiId.get(c.uplinkDeviceId)) || null;
+    await upsertDevice(d.ip, "unifi", {
+      fill: { mac: c.mac, hostname: c.hostname, vendor: c.vendor },
+      set: uplinkId ? { uplinkDeviceId: uplinkId, uplinkPort: c.wired ? c.uplinkPort : "Wi-Fi", uplinkSeenAt: now } : {},
+    });
+    enriched++;
+  }
+  return `${uDevices.length} UniFi devices (${created} new) · ${clients.length} clients · ${enriched} matched to known devices`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Active Directory                                                     */
+/* ------------------------------------------------------------------ */
+
+export async function adSync(): Promise<string> {
+  const started = new Date();
+  const computers = await fetchComputers();
+  const staleBefore = ago(config.ad.staleDays * 24 * 60 * 60_000);
+  let resolved = 0;
+  let stale = 0;
+  let created = 0;
+
+  await mapLimit(computers, 16, async (c) => {
+    if (c.lastLogonAt && c.lastLogonAt < staleBefore) {
+      stale++;
+      return;
+    }
+    const ip = await forwardLookup(c.dnsHostName ?? c.name);
+    if (!ip) return;
+    resolved++;
+    // Same computer at a new address: move the AD link instead of leaving it on the old IP.
+    const moved = await db()
+      .update(devices)
+      .set({ adDn: null, adSeenAt: null, sources: sql`array_remove(${devices.sources}, 'ad')` })
+      .where(and(eq(devices.adDn, c.dn), ne(devices.ip, ip)))
+      .returning({ id: devices.id, ip: devices.ip });
+    const r = await upsertDevice(ip, "ad", {
+      fill: { hostname: c.dnsHostName ?? c.name.toLowerCase(), notes: c.description ?? undefined },
+      set: { os: [c.os, c.osVersion].filter(Boolean).join(" ") || null, adDn: c.dn, adSeenAt: started, adLastLogonAt: c.lastLogonAt },
+    });
+    if (r.created) created++;
+    for (const m of moved) {
+      await logEvent({ deviceId: r.id, label: c.name, type: "changed", severity: "warn", message: `${c.name} moved from ${m.ip} to ${ip} (DNS)` });
+    }
+  });
+
+  // Computers that are gone from AD (deleted, disabled or filtered out).
+  const gone = await db()
+    .select()
+    .from(devices)
+    .where(and(isNotNull(devices.adDn), or(isNull(devices.adSeenAt), lt(devices.adSeenAt, started))));
+  for (const d of gone) {
+    await removeSource(d.id, "ad");
+    await db().update(devices).set({ adDn: null }).where(eq(devices.id, d.id));
+    await logEvent({ deviceId: d.id, label: displayName(d), type: "changed", severity: "warn", message: `${displayName(d)} is no longer in Active Directory` });
+  }
+
+  return `${computers.length} computers · ${resolved} resolved in DNS · ${created} new · ${stale} stale skipped · ${gone.length} removed`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Housekeeping                                                         */
+/* ------------------------------------------------------------------ */
+
+export async function prune(): Promise<string> {
+  const keep = ago(config.retentionDays * 24 * 60 * 60_000);
+  await db().delete(pingSamples).where(lt(pingSamples.at, keep));
+  await db().delete(interfaceSamples).where(lt(interfaceSamples.at, keep));
+  await db()
+    .delete(events)
+    .where(lt(events.at, ago(Math.max(90, config.retentionDays) * 24 * 60 * 60_000)));
+
+  let removed = 0;
+  if (config.autoRemoveDays > 0) {
+    const cutoff = ago(config.autoRemoveDays * 24 * 60 * 60_000);
+    const old = await db()
+      .select()
+      .from(devices)
+      .where(or(lt(devices.lastSeenAt, cutoff), and(isNull(devices.lastSeenAt), lt(devices.firstSeenAt, cutoff))));
+    for (const d of old) {
+      if (d.sources.includes("manual")) continue; // added by hand: a person removes it
+      await db().delete(devices).where(eq(devices.id, d.id));
+      await logEvent({ label: displayName(d), type: "changed", severity: "info", message: `${displayName(d)} (${d.ip}) removed: not seen for ${config.autoRemoveDays} days` });
+      removed++;
+    }
+  }
+  return `Samples older than ${config.retentionDays} days pruned · ${removed} stale devices removed`;
+}
+

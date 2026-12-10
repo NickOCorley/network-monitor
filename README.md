@@ -1,2 +1,113 @@
 # network-monitor
-Local Network Monitor and Scanner
+
+Self-hosted network monitor for the LAN. It runs in Docker on an Ubuntu VM and serves a web
+portal on port 8080. Everything stays on your network: the database is a local Postgres
+container, and nothing calls out to the internet.
+
+## What it does
+
+| | |
+|---|---|
+| **Subnet sweeps** | Each subnet you add is swept on its own schedule (5 min to daily). Every address gets an ICMP ping, then a TCP check on 445/3389/22/443/80 for hosts that drop ping (Windows Firewall does by default). New responders become devices, named by reverse DNS. |
+| **Uptime** | Every monitored device is checked every 60 s. After 2 missed checks it's marked down and an event is logged. Response-time history is kept with 24 h / 7 d charts. |
+| **Active Directory** | Imports enabled computer accounts (servers by default) over LDAP(S), resolves them in DNS, and records OS and last logon. Servers you add to the domain show up on their own. Ones you delete or disable are flagged. Optional portal sign-in with domain accounts, limited to a group. |
+| **SNMP** | You add credential profiles (v1/v2c/v3). Discovery tries them on every device. Devices that answer get system info and uptime (reboots are logged), interfaces with in/out traffic charts, and for switches the MAC table, so each device shows the switch port it's plugged into. Router/firewall ARP tables fill in MACs across subnets. Good for the Sophos firewall and the managed switches. |
+| **UniFi** | Imports APs, switches and gateways (model, firmware, state, client count) from the controller. Clients are matched to known devices to fill in MACs, names and which AP or switch port they're on. |
+| **Inventory hygiene** | Every device shows which sources found it. There's a "not seen in 14+ days" filter, a one-click cleanup, and an optional `AUTO_REMOVE_DAYS`. |
+
+Hyper-V VMs are recognized by their MAC prefix (00:15:5D) and show as *Virtual machine*.
+
+## Deploy on the Ubuntu VM
+
+1. Install Docker Engine and the compose plugin ([docs.docker.com/engine/install/ubuntu](https://docs.docker.com/engine/install/ubuntu/)).
+2. Get the code onto the VM, for example `git clone` this repo into `/opt/network-monitor`.
+3. Create the config:
+   ```bash
+   cd /opt/network-monitor
+   cp .env.example .env
+   # Generate secrets and paste them into .env:
+   openssl rand -base64 36   # POSTGRES_PASSWORD
+   openssl rand -base64 36   # SESSION_SECRET
+   nano .env                 # and set ADMIN_PASSWORD
+   ```
+4. Start it:
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f web   # "[boot] database migrated" then "[poller] scheduler started"
+   ```
+5. Open `http://<vm-ip>:8080` and sign in as `admin` with your `ADMIN_PASSWORD`.
+6. Under **Settings**, set your DNS servers (your domain controllers), connect Active Directory and
+   UniFi (each has a *Save and test connection* button), and add SNMP profiles.
+7. Under **Subnets**, add your networks.
+
+`.env` only holds what the app needs to start: the database password, `SESSION_SECRET` and the
+local admin login. Everything else is edited in the portal and applies within a few seconds. Saved
+passwords and API keys are encrypted with a key derived from `SESSION_SECRET`. Keep that value
+stable, or you'll have to re-enter them.
+
+To update: `git pull && docker compose up -d --build`. Database migrations run on start-up.
+
+### Network requirements
+
+The VM needs to reach every subnet you monitor. Routed through the Sophos is fine. Allow these
+from the VM's IP:
+
+- **ICMP echo**, and TCP 445/3389/22/443/80 (or whatever you set as TCP fallback ports), to monitored hosts.
+- **UDP 161** (SNMP) to switches, the firewall and anything else you poll. On the Sophos, enable
+  SNMP on the interface the VM reaches, and add the VM as an SNMP manager.
+- **LDAPS 636** (or LDAP 389) and **DNS 53** to the domain controllers.
+- **HTTPS 443** (UniFi OS) or **8443** (self-hosted controller) to the UniFi controller.
+
+On Windows servers, ping is blocked by default. The TCP fallback still sees them as up when 445 or
+3389 answers. To get real ping times, enable the *File and Printer Sharing (Echo Request - ICMPv4-In)*
+firewall rule through Group Policy.
+
+### Accounts to create
+
+- **AD:** a plain domain user (`svc-netmon`) is enough to read computer objects. For portal sign-in,
+  create a group (e.g. *Network Monitor Users*), tick *Let domain users sign in* under Settings → Active
+  Directory, and enter the group's DN.
+- **UniFi:** on a UniFi OS console, create an API key under *Settings → Control Plane → Integrations*.
+  Or create a local, read-only admin and enter it under Settings → UniFi. That works on
+  self-hosted controllers too and gives switch-port locations for wired clients.
+- **SNMP:** a read-only v2c community, or better, a v3 user with SHA + AES. Restrict it to the VM's IP on each device.
+
+### Backups
+
+All state is in the `pgdata` volume:
+
+```bash
+docker compose exec db pg_dump -U netmon netmon | gzip > netmon-$(date +%F).sql.gz
+```
+
+## How it's built
+
+- **Next.js 16 (App Router, TypeScript), Node 24**, `output: "standalone"`, built with the standard
+  Overhead Zero Dockerfile (port 8080, non-root). UI is the Overhead Zero design system (`src/ui/`,
+  copied verbatim; only `theme.ts` is editable), with inline styles only.
+- **Settings** are stored in the `settings` table, keyed by the matching environment variable name
+  (`src/lib/settings-fields.ts`). Lookup order: portal → `.env` → default (`src/lib/config.ts`). Secrets are
+  AES-256-GCM encrypted (`src/lib/settings-store.ts`).
+- **Postgres 17 + Drizzle.** Schema in `src/db/schema.ts`, migrations in `drizzle/`, applied on
+  boot by `src/instrumentation.ts`.
+- **Poller** (`src/poller/`) runs inside the same Node process, started from `instrumentation.ts`:
+  `scheduler.ts` ticks every 5 s and runs whatever is due, or whatever was requested with *Run now*.
+  `jobs.ts` holds the jobs. `inventory.ts` is the single place devices are created and merged.
+  Clients: `probe.ts` (ping + TCP), `snmp.ts` (net-snmp), `unifi.ts`, `ad.ts` (ldapts), `dns.ts`.
+- Ping runs busybox `ping` as the non-root user through unprivileged ICMP sockets, which Docker
+  allows by default. No extra capabilities are needed.
+- Health check: `GET /api/oz/health` (includes a database check).
+
+### Development
+
+```bash
+npm install
+docker run -d --name netmon-dev-db -p 5432:5432 -e POSTGRES_PASSWORD=dev postgres:17-alpine
+# .env.local: DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres, SESSION_SECRET, ADMIN_PASSWORD
+npm run dev                             # http://localhost:8080
+npm run db:generate                     # after changing src/db/schema.ts
+npm run typecheck && npm run build
+```
+
+When you run it from Windows for development, the poller uses Windows `ping`. Set `POLLER_ENABLED=false`
+if you only want the portal.

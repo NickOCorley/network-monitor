@@ -1,0 +1,64 @@
+import Link from "next/link";
+import { signOut } from "@/app/(app)/actions";
+import type { User } from "@/lib/auth";
+import { buttonStyle, Container, ShowAbove, ShowBelow } from "@/ui/components";
+import { MobileNav } from "@/ui/mobile-nav";
+import { breakpoint, color, s, space, z } from "@/ui/theme";
+import { Logo } from "./logo";
+import { NavLinks } from "./nav-links";
+
+export const nav = [
+  { href: "/", label: "Dashboard" },
+  { href: "/devices", label: "Devices" },
+  { href: "/subnets", label: "Subnets" },
+  { href: "/events", label: "Events" },
+  { href: "/settings", label: "Settings" },
+] as const;
+
+function Brand() {
+  return (
+    <Link href="/" style={{ color: color.ink, textDecoration: "none", display: "inline-flex", alignItems: "center", minHeight: 44 }}>
+      <Logo />
+    </Link>
+  );
+}
+
+function SignOut({ compact }: { compact?: boolean }) {
+  return (
+    <form action={signOut}>
+      <button type="submit" style={buttonStyle("ghost", { minHeight: 40, padding: compact ? "8px 12px" : "8px 16px", fontSize: "0.95rem" })}>
+        Sign out
+      </button>
+    </form>
+  );
+}
+
+/** Standard header: sticky; full nav above `breakpoint.nav`, brand + menu button below it. */
+export function AppHeader({ user }: { user: User }) {
+  return (
+    <header style={{ position: "sticky", top: 0, zIndex: z.header, borderBottom: `1px solid ${color.border}`, background: color.surface }}>
+      <Container style={{ ...s.between(space.md), flexWrap: "nowrap", minHeight: 64, maxWidth: 1440 }}>
+        <Brand />
+
+        <ShowAbove px={breakpoint.nav} style={{ flex: 1 }}>
+          <div style={{ ...s.between(space.md), flexWrap: "nowrap", paddingLeft: space.lg }}>
+            <NavLinks items={nav} />
+            <div style={{ ...s.row(space.sm), flexWrap: "nowrap" }}>
+              <span style={{ ...s.small, whiteSpace: "nowrap" }} title={user.via === "ad" ? "Signed in with a domain account" : "Local admin account"}>
+                {user.name}
+              </span>
+              <SignOut />
+            </div>
+          </div>
+        </ShowAbove>
+
+        <ShowBelow px={breakpoint.nav} style={{ flex: "none" }}>
+          <div style={{ ...s.row(space.xs), flexWrap: "nowrap", padding: 3 }}>
+            <SignOut compact />
+            <MobileNav brand={<Logo />} items={nav} />
+          </div>
+        </ShowBelow>
+      </Container>
+    </header>
+  );
+}

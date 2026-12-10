@@ -1,0 +1,223 @@
+/**
+ * Database schema (Drizzle). Column names are snake_case in Postgres (see drizzle.config.ts casing).
+ * After editing: `npm run db:generate` to write a migration into ./drizzle. The server applies
+ * pending migrations on boot.
+ */
+import { sql } from "drizzle-orm";
+import { bigint, boolean, index, integer, pgTable, real, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+
+import type { DeviceKind } from "../lib/kinds";
+
+export { DEVICE_KINDS, type DeviceKind } from "../lib/kinds";
+
+const tz = { withTimezone: true } as const;
+
+export type DeviceStatus = "up" | "down" | "unknown";
+export type DeviceSource = "scan" | "manual" | "ad" | "unifi" | "snmp";
+
+/** Networks to sweep for new devices. */
+export const subnets = pgTable("subnets", {
+  id: serial().primaryKey(),
+  cidr: text().notNull().unique(),
+  name: text().notNull().default(""),
+  vlan: integer(),
+  scanEnabled: boolean().notNull().default(true),
+  scanIntervalMin: integer().notNull().default(30),
+  /** Set by "Scan now"; the scheduler picks it up within a few seconds. */
+  scanRequestedAt: timestamp(tz),
+  lastScanAt: timestamp(tz),
+  lastScanFound: integer(),
+  lastScanMs: integer(),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+});
+
+/** SNMP credentials. Discovery tries them in priority order against devices with no profile yet. */
+export const snmpProfiles = pgTable("snmp_profiles", {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+  version: text().$type<"1" | "2c" | "3">().notNull().default("2c"),
+  community: text().notNull().default(""),
+  username: text().notNull().default(""),
+  authProtocol: text().$type<"none" | "md5" | "sha" | "sha256" | "sha512">().notNull().default("none"),
+  authKey: text().notNull().default(""),
+  privProtocol: text().$type<"none" | "des" | "aes" | "aes256b" | "aes256r">().notNull().default("none"),
+  privKey: text().notNull().default(""),
+  port: integer().notNull().default(161),
+  priority: integer().notNull().default(100),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+});
+
+export const devices = pgTable(
+  "devices",
+  {
+    id: serial().primaryKey(),
+    ip: text().notNull().unique(),
+    /** Display name set by a person. Falls back to hostname / sysName / IP. */
+    name: text(),
+    hostname: text(),
+    mac: text(),
+    vendor: text(),
+    kind: text().$type<DeviceKind>().notNull().default("unknown"),
+    /** A person picked the kind: integrations stop changing it. */
+    kindLocked: boolean().notNull().default(false),
+    os: text(),
+    model: text(),
+    firmware: text(),
+    notes: text().notNull().default(""),
+    sources: text().array().$type<DeviceSource[]>().notNull().default(sql`'{}'::text[]`),
+    subnetId: integer().references(() => subnets.id, { onDelete: "set null" }),
+
+    // Reachability (ping)
+    monitored: boolean().notNull().default(true),
+    status: text().$type<DeviceStatus>().notNull().default("unknown"),
+    failCount: integer().notNull().default(0),
+    latencyMs: real(),
+    statusChangedAt: timestamp(tz),
+    lastCheckedAt: timestamp(tz),
+    lastSeenAt: timestamp(tz),
+    firstSeenAt: timestamp(tz).notNull().defaultNow(),
+
+    // SNMP
+    snmpProfileId: integer().references(() => snmpProfiles.id, { onDelete: "set null" }),
+    snmpTriedAt: timestamp(tz),
+    snmpPolledAt: timestamp(tz),
+    snmpError: text(),
+    sysName: text(),
+    sysDescr: text(),
+    sysLocation: text(),
+    sysContact: text(),
+    sysObjectId: text(),
+    uptimeSec: bigint({ mode: "number" }),
+
+    // Active Directory
+    adDn: text(),
+    adSeenAt: timestamp(tz),
+    adLastLogonAt: timestamp(tz),
+
+    // UniFi
+    unifiId: text(),
+    unifiState: text(),
+    unifiClients: integer(),
+    unifiSeenAt: timestamp(tz),
+
+    // Where it plugs in: switch + port from an SNMP forwarding table, or the UniFi uplink.
+    uplinkDeviceId: integer(),
+    uplinkPort: text(),
+    uplinkSeenAt: timestamp(tz),
+  },
+  (t) => [index().on(t.mac), index().on(t.status), index().on(t.subnetId)],
+);
+
+/** One row per ping. Pruned after RETENTION_DAYS. `latencyMs` null = no reply. */
+export const pingSamples = pgTable(
+  "ping_samples",
+  {
+    deviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    latencyMs: real(),
+  },
+  (t) => [index().on(t.deviceId, t.at), index().on(t.at)],
+);
+
+/** SNMP interfaces (ifTable + ifXTable) with the last counter values and computed rates. */
+export const interfaces = pgTable(
+  "interfaces",
+  {
+    id: serial().primaryKey(),
+    deviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    ifIndex: integer().notNull(),
+    name: text().notNull().default(""),
+    alias: text().notNull().default(""),
+    descr: text().notNull().default(""),
+    type: integer(),
+    speedMbps: integer(),
+    mac: text(),
+    adminUp: boolean(),
+    operUp: boolean(),
+    inOctets: bigint({ mode: "number" }),
+    outOctets: bigint({ mode: "number" }),
+    inErrors: bigint({ mode: "number" }),
+    outErrors: bigint({ mode: "number" }),
+    inBps: real(),
+    outBps: real(),
+    polledAt: timestamp(tz),
+  },
+  (t) => [uniqueIndex().on(t.deviceId, t.ifIndex)],
+);
+
+export const interfaceSamples = pgTable(
+  "interface_samples",
+  {
+    interfaceId: integer()
+      .notNull()
+      .references(() => interfaces.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    inBps: real(),
+    outBps: real(),
+  },
+  (t) => [index().on(t.interfaceId, t.at), index().on(t.at)],
+);
+
+/** MAC addresses learned on switch ports (BRIDGE-MIB / Q-BRIDGE-MIB). Replaced on every walk. */
+export const fdbEntries = pgTable(
+  "fdb_entries",
+  {
+    switchDeviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    mac: text().notNull(),
+    vlan: integer(),
+    ifIndex: integer(),
+    port: text(),
+    seenAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [index().on(t.mac), index().on(t.switchDeviceId)],
+);
+
+export const events = pgTable(
+  "events",
+  {
+    id: serial().primaryKey(),
+    at: timestamp(tz).notNull().defaultNow(),
+    deviceId: integer().references(() => devices.id, { onDelete: "set null" }),
+    /** Device name at the time, so the log still reads well after a device is deleted. */
+    label: text().notNull().default(""),
+    type: text().$type<"down" | "up" | "new" | "changed" | "job">().notNull(),
+    severity: text().$type<"info" | "ok" | "warn" | "bad">().notNull().default("info"),
+    message: text().notNull(),
+  },
+  (t) => [index().on(t.at), index().on(t.deviceId, t.at)],
+);
+
+/** Background job bookkeeping: last run, result, and "Run now" requests from the portal. */
+export const jobs = pgTable("jobs", {
+  name: text().primaryKey(),
+  requestedAt: timestamp(tz),
+  startedAt: timestamp(tz),
+  finishedAt: timestamp(tz),
+  ok: boolean(),
+  message: text(),
+  durationMs: integer(),
+});
+
+/**
+ * Settings edited in the portal, keyed by the same name as the environment variable they replace
+ * (DNS_SERVERS, AD_URL…). A row here wins over the environment. Secrets are stored encrypted
+ * (see src/lib/settings-store.ts).
+ */
+export const settings = pgTable("settings", {
+  key: text().primaryKey(),
+  value: text().notNull(),
+  updatedAt: timestamp(tz).notNull().defaultNow(),
+});
+
+export type Device = typeof devices.$inferSelect;
+export type Subnet = typeof subnets.$inferSelect;
+export type SnmpProfile = typeof snmpProfiles.$inferSelect;
+export type Interface = typeof interfaces.$inferSelect;
+export type Event = typeof events.$inferSelect;
+export type Job = typeof jobs.$inferSelect;

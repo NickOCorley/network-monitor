@@ -1,0 +1,327 @@
+"use server";
+
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import { db } from "@/db";
+import { DEVICE_KINDS, devices, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
+import { endSession, requireUser } from "@/lib/auth";
+import { JOB_NAMES, type JobName } from "@/lib/job-defs";
+import { SCAN_INTERVALS } from "@/lib/format";
+import { config } from "@/lib/config";
+import { isIPv4, parseCidr } from "@/lib/net";
+import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
+import { saveSettings } from "@/lib/settings-store";
+import { fetchComputers } from "@/poller/ad";
+import { fetchUnifi } from "@/poller/unifi";
+import { clearSubnetCache, displayName, logEvent, subnetFor, upsertDevice } from "@/poller/inventory";
+import { getSystem } from "@/poller/snmp";
+
+/** `values` echoes what was submitted so a form that fails validation keeps what the user typed. */
+export type FormState = { ok?: string; error?: string; fieldErrors?: Record<string, string>; values?: Record<string, string> } | null;
+
+const echo = (fd: FormData, skip: string[] = []): Record<string, string> =>
+  Object.fromEntries([...fd.entries()].filter(([k, v]) => typeof v === "string" && !k.startsWith("$") && !skip.includes(k)).map(([k, v]) => [k, String(v)]));
+
+const field = (fd: FormData, name: string) => String(fd.get(name) ?? "").trim();
+
+/* ------------------------------ Subnets ------------------------------ */
+
+export async function addSubnet(_: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const fieldErrors: Record<string, string> = {};
+  const cidr = parseCidr(field(fd, "cidr"));
+  if (!cidr) fieldErrors.cidr = "Enter a network like 10.10.20.0/24.";
+  else if (cidr.prefix < 20) fieldErrors.cidr = "Use /20 or smaller (at most 4,094 addresses). Split bigger networks into several subnets.";
+  const vlanText = field(fd, "vlan");
+  const vlan = vlanText ? Number(vlanText) : null;
+  if (vlan !== null && (!Number.isInteger(vlan) || vlan < 1 || vlan > 4094)) fieldErrors.vlan = "VLAN IDs run from 1 to 4094.";
+  const interval = Number(field(fd, "interval"));
+  if (!SCAN_INTERVALS.includes(interval as (typeof SCAN_INTERVALS)[number])) fieldErrors.interval = "Pick how often to scan.";
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields.", fieldErrors, values: echo(fd) };
+
+  const inserted = await db()
+    .insert(subnets)
+    .values({ cidr: cidr!.text, name: field(fd, "name"), vlan, scanIntervalMin: interval, scanRequestedAt: new Date() })
+    .onConflictDoNothing()
+    .returning({ id: subnets.id });
+  if (!inserted.length) return { error: `${cidr!.text} is already on the list.`, fieldErrors: { cidr: "Already added." }, values: echo(fd) };
+
+  // Attach devices already known in this range.
+  clearSubnetCache();
+  const all = await db().select({ id: devices.id, ip: devices.ip, subnetId: devices.subnetId }).from(devices);
+  for (const d of all) {
+    const s = await subnetFor(d.ip);
+    if (s !== d.subnetId) await db().update(devices).set({ subnetId: s }).where(eq(devices.id, d.id));
+  }
+  await requestJob("scan");
+  revalidatePath("/subnets");
+  return { ok: `${cidr!.text} added. The first scan starts within a few seconds.` };
+}
+
+export async function scanSubnetNow(id: number) {
+  await requireUser();
+  await db().update(subnets).set({ scanRequestedAt: new Date() }).where(eq(subnets.id, id));
+  await requestJob("scan");
+  revalidatePath("/subnets");
+}
+
+export async function setSubnetEnabled(id: number, enabled: boolean) {
+  await requireUser();
+  await db().update(subnets).set({ scanEnabled: enabled }).where(eq(subnets.id, id));
+  revalidatePath("/subnets");
+}
+
+export async function setSubnetInterval(id: number, minutes: number) {
+  await requireUser();
+  if (!SCAN_INTERVALS.includes(minutes as (typeof SCAN_INTERVALS)[number])) return;
+  await db().update(subnets).set({ scanIntervalMin: minutes }).where(eq(subnets.id, id));
+  revalidatePath("/subnets");
+}
+
+/** Removes the subnet. Its devices stay (they're still monitored), just without a subnet. */
+export async function deleteSubnet(id: number) {
+  await requireUser();
+  await db().delete(subnets).where(eq(subnets.id, id));
+  clearSubnetCache();
+  revalidatePath("/subnets");
+}
+
+/* ------------------------------ Devices ------------------------------ */
+
+export async function addDevice(_: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const ip = field(fd, "ip");
+  const name = field(fd, "name");
+  if (!isIPv4(ip)) return { error: "Check the highlighted fields.", fieldErrors: { ip: "Enter an IPv4 address like 10.10.20.15." }, values: echo(fd) };
+  const existing = await db().select({ id: devices.id }).from(devices).where(eq(devices.ip, ip)).limit(1);
+  if (existing.length) return { error: `${ip} is already being monitored.`, fieldErrors: { ip: "Already added." }, values: echo(fd) };
+  await upsertDevice(ip, "manual", { set: { name: name || null } });
+  await requestJob("ping");
+  revalidatePath("/devices");
+  return { ok: `${name || ip} added. Its first check runs within a minute.` };
+}
+
+export async function updateDevice(id: number, _: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const kind = field(fd, "kind");
+  const profile = field(fd, "snmpProfileId");
+  if (kind && kind !== "auto" && !DEVICE_KINDS.includes(kind as DeviceKind)) return { error: "Pick a device type from the list." };
+  const profileId = profile && profile !== "auto" ? Number(profile) : null;
+  await db()
+    .update(devices)
+    .set({
+      name: field(fd, "name") || null,
+      notes: field(fd, "notes"),
+      monitored: fd.get("monitored") === "on",
+      ...(kind === "auto" || !kind ? { kindLocked: false } : { kind: kind as DeviceKind, kindLocked: true }),
+      snmpProfileId: profileId,
+      // "Auto-detect" re-runs discovery on the next pass.
+      ...(profileId === null ? { snmpTriedAt: null } : {}),
+    })
+    .where(eq(devices.id, id));
+  if (profileId === null) await requestJob("snmp-discover");
+  revalidatePath(`/devices/${id}`);
+  revalidatePath("/devices");
+  return { ok: "Saved." };
+}
+
+export async function deleteDevice(id: number) {
+  await requireUser();
+  const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
+  if (d) {
+    await db().delete(devices).where(eq(devices.id, id));
+    await logEvent({ label: displayName(d), type: "changed", message: `${displayName(d)} (${d.ip}) deleted from the portal` });
+  }
+  revalidatePath("/devices");
+  redirect("/devices");
+}
+
+/** Deletes devices not seen for `days` days (never-seen ones count from when they were added). */
+export async function removeStaleDevices(days: number): Promise<number> {
+  await requireUser();
+  const cutoff = new Date(Date.now() - days * 86_400_000);
+  const removed = await db()
+    .delete(devices)
+    .where(or(lt(devices.lastSeenAt, cutoff), and(isNull(devices.lastSeenAt), lt(devices.firstSeenAt, cutoff))))
+    .returning({ id: devices.id });
+  if (removed.length) await logEvent({ label: "Cleanup", type: "changed", message: `${removed.length} devices not seen for ${days}+ days deleted from the portal` });
+  revalidatePath("/devices");
+  return removed.length;
+}
+
+/* ------------------------------ SNMP profiles ------------------------------ */
+
+export async function addSnmpProfile(_: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const fieldErrors: Record<string, string> = {};
+  const name = field(fd, "name");
+  const version = field(fd, "version") as "1" | "2c" | "3";
+  const port = Number(field(fd, "port") || 161);
+  if (!name) fieldErrors.name = "Give the profile a name, like “Switches v2c”.";
+  if (!["1", "2c", "3"].includes(version)) fieldErrors.version = "Pick an SNMP version.";
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fieldErrors.port = "Enter a port between 1 and 65535.";
+  const values = {
+    name,
+    version,
+    port,
+    priority: Number(field(fd, "priority") || 100),
+    community: field(fd, "community"),
+    username: field(fd, "username"),
+    authProtocol: (field(fd, "authProtocol") || "none") as NonNullable<(typeof snmpProfiles.$inferInsert)["authProtocol"]>,
+    authKey: field(fd, "authKey"),
+    privProtocol: (field(fd, "privProtocol") || "none") as NonNullable<(typeof snmpProfiles.$inferInsert)["privProtocol"]>,
+    privKey: field(fd, "privKey"),
+  };
+  if (version !== "3" && !values.community) fieldErrors.community = "Enter the community string.";
+  if (version === "3") {
+    if (!values.username) fieldErrors.username = "Enter the SNMPv3 user name.";
+    if (values.authProtocol !== "none" && values.authKey.length < 8) fieldErrors.authKey = "SNMPv3 passwords are at least 8 characters.";
+    if (values.privProtocol !== "none" && values.authProtocol === "none") fieldErrors.privProtocol = "Privacy needs an authentication protocol too.";
+    if (values.privProtocol !== "none" && values.privKey.length < 8) fieldErrors.privKey = "SNMPv3 passwords are at least 8 characters.";
+  }
+  if (!Number.isInteger(values.priority)) fieldErrors.priority = "Enter a whole number.";
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields.", fieldErrors, values: echo(fd, ["community", "authKey", "privKey"]) };
+
+  // Optional: test against a device right away.
+  const testIp = field(fd, "testIp");
+  let tested = "";
+  if (testIp) {
+    if (!isIPv4(testIp)) return { error: "Check the highlighted fields.", fieldErrors: { testIp: "Enter an IPv4 address, or leave it empty." }, values: echo(fd, ["community", "authKey", "privKey"]) };
+    try {
+      const sys = await getSystem(testIp, values, 3000);
+      tested = ` ${testIp} answered as “${sys.sysName || sys.sysDescr.slice(0, 60)}”.`;
+    } catch (err) {
+      return { error: `${testIp} didn't answer with these settings (${(err as Error).message}). Nothing was saved. Re-enter the password fields and try again.`, fieldErrors: { testIp: "No answer." }, values: echo(fd, ["community", "authKey", "privKey"]) };
+    }
+  }
+
+  await db().insert(snmpProfiles).values(values);
+  // New credentials: let every device without SNMP try again.
+  await db().update(devices).set({ snmpTriedAt: null }).where(isNull(devices.snmpProfileId));
+  await requestJob("snmp-discover");
+  revalidatePath("/settings");
+  return { ok: `Profile “${name}” saved.${tested} Discovery runs within a few seconds.` };
+}
+
+export async function deleteSnmpProfile(id: number) {
+  await requireUser();
+  await db().delete(snmpProfiles).where(eq(snmpProfiles.id, id));
+  revalidatePath("/settings");
+}
+
+/* ------------------------------ Jobs ------------------------------ */
+
+async function requestJob(name: JobName) {
+  await db()
+    .insert(jobs)
+    .values({ name, requestedAt: new Date() })
+    .onConflictDoUpdate({ target: jobs.name, set: { requestedAt: sql`now()` } });
+}
+
+export async function runJobNow(name: string) {
+  await requireUser();
+  if (!JOB_NAMES.includes(name as JobName)) return;
+  await requestJob(name as JobName);
+  revalidatePath("/settings");
+}
+
+/* ------------------------------ Session ------------------------------ */
+
+export async function signOut() {
+  await endSession();
+  redirect("/login");
+}
+
+/* ------------------------------ Portal settings ------------------------------ */
+
+const IPV4_LIST = /^\s*(\d{1,3}(\.\d{1,3}){3})(\s*[,\s]\s*\d{1,3}(\.\d{1,3}){3})*\s*$/;
+
+function validateSetting(key: string, value: string): string | null {
+  const f = FIELD_BY_KEY.get(key);
+  if (!f || value === "") return null;
+  if (f.type === "number") {
+    const n = Number(value);
+    if (!Number.isInteger(n)) return "Enter a whole number.";
+    if (f.min !== undefined && n < f.min) return `At least ${f.min}.`;
+    if (f.max !== undefined && n > f.max) return `At most ${f.max}.`;
+  }
+  switch (key) {
+    case "DNS_SERVERS":
+      if (!IPV4_LIST.test(value) || !value.split(/[,\s]+/).filter(Boolean).every(isIPv4)) return "Enter IPv4 addresses separated by commas.";
+      break;
+    case "TCP_PROBE_PORTS":
+      if (!value.split(/[,\s]+/).filter(Boolean).every((p) => /^\d+$/.test(p) && Number(p) > 0 && Number(p) < 65536)) return "Enter port numbers (1–65535) separated by commas.";
+      break;
+    case "AD_URL":
+      if (!/^ldaps?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Start with ldaps:// or ldap://, like ldaps://dc01.corp.example.com:636.";
+      break;
+    case "UNIFI_URL":
+      if (!/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Start with https://, like https://10.0.0.1 or https://unifi.local:8443.";
+      break;
+    case "AD_BASE_DN":
+    case "AD_LOGIN_GROUP":
+      if (!/(^|,)\s*(DC|OU|CN)=/i.test(value)) return "Enter a distinguished name, like DC=corp,DC=example,DC=com.";
+      break;
+    case "AD_COMPUTER_FILTER":
+      if (!value.startsWith("(") || !value.endsWith(")")) return "LDAP filters are wrapped in parentheses, like (operatingSystem=*Server*).";
+      break;
+  }
+  return null;
+}
+
+export async function saveSettingsSection(section: SettingSection, _: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const fields = SETTING_FIELDS.filter((f) => f.section === section);
+  const updates: Record<string, string | null> = {};
+  const fieldErrors: Record<string, string> = {};
+  const values: Record<string, string> = {};
+
+  for (const f of fields) {
+    if (f.type === "bool") {
+      updates[f.key] = fd.get(f.key) === "on" ? "true" : "false";
+      values[f.key] = updates[f.key]!;
+      continue;
+    }
+    if (f.type === "secret") {
+      // Blank = keep what's saved. "Clear" removes it.
+      if (fd.get(`${f.key}__clear`) === "on") updates[f.key] = "";
+      else {
+        const v = String(fd.get(f.key) ?? "");
+        if (v) updates[f.key] = v;
+      }
+      continue;
+    }
+    const v = field(fd, f.key);
+    values[f.key] = v;
+    const err = validateSetting(f.key, v);
+    if (err) fieldErrors[f.key] = err;
+    else updates[f.key] = v;
+  }
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields. Nothing was saved.", fieldErrors, values };
+
+  await saveSettings(updates);
+  revalidatePath("/settings");
+
+  const testing = fd.get("intent") === "test";
+  if (section === "ad" || section === "unifi") {
+    const configured = section === "ad" ? config.ad.configured : config.unifi.configured;
+    if (testing) {
+      if (!configured) return { error: "Saved, but there's not enough here to connect yet.", values };
+      try {
+        if (section === "ad") {
+          const computers = await fetchComputers();
+          await requestJob("ad");
+          return { ok: `Saved. Connected to Active Directory: ${computers.length} computer account${computers.length === 1 ? "" : "s"} match the filter. A sync starts within a few seconds.`, values };
+        }
+        const u = await fetchUnifi();
+        await requestJob("unifi");
+        return { ok: `Saved. Connected to UniFi: ${u.devices.length} devices and ${u.clients.length} clients. A sync starts within a few seconds.`, values };
+      } catch (err) {
+        return { error: `Saved, but the connection test failed: ${(err as Error).message}`, values };
+      }
+    }
+    if (configured) await requestJob(section);
+  }
+  return { ok: "Saved. Changes apply within a few seconds.", values };
+}

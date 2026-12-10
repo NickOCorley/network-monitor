@@ -1,0 +1,69 @@
+/** Background job names, labels and how often they run. Shared by the scheduler and the portal. */
+import { config } from "./config";
+
+export const JOB_NAMES = ["ping", "scan", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "prune"] as const;
+export type JobName = (typeof JOB_NAMES)[number];
+
+export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
+
+export const jobDefs: Record<JobName, JobDef> = {
+  ping: {
+    name: "ping",
+    label: "Ping checks",
+    description: "Pings every monitored device (TCP fallback for hosts that drop ICMP).",
+    intervalMs: () => config.pingIntervalSec * 1000,
+    enabled: () => true,
+  },
+  scan: {
+    name: "scan",
+    label: "Subnet sweeps",
+    description: "Sweeps each subnet on its own interval to find new devices.",
+    // Checks every 30s which subnets are due; each subnet has its own interval.
+    intervalMs: () => 30_000,
+    enabled: () => true,
+  },
+  "snmp-discover": {
+    name: "snmp-discover",
+    label: "SNMP discovery",
+    description: "Tries your SNMP profiles on devices that don't have one yet (each device at most once a day).",
+    intervalMs: () => 15 * 60_000,
+    enabled: () => true,
+  },
+  "snmp-poll": {
+    name: "snmp-poll",
+    label: "SNMP polling",
+    description: "System info, uptime and interface traffic from SNMP devices.",
+    intervalMs: () => config.snmpIntervalMin * 60_000,
+    enabled: () => true,
+  },
+  "snmp-tables": {
+    name: "snmp-tables",
+    label: "Switch port mapping",
+    description: "Reads MAC tables from switches and ARP tables from routers/firewalls to place devices on ports.",
+    intervalMs: () => config.fdbIntervalMin * 60_000,
+    enabled: () => true,
+  },
+  unifi: {
+    name: "unifi",
+    label: "UniFi sync",
+    description: "Imports APs, switches and gateways from the UniFi controller and matches clients to devices.",
+    intervalMs: () => config.unifi.intervalMin * 60_000,
+    enabled: () => config.unifi.configured,
+    disabledReason: "Add the controller URL and an API key (or a local admin login) under UniFi below.",
+  },
+  ad: {
+    name: "ad",
+    label: "Active Directory sync",
+    description: "Imports enabled computer accounts and resolves them in DNS.",
+    intervalMs: () => config.ad.intervalMin * 60_000,
+    enabled: () => config.ad.configured,
+    disabledReason: "Add the server URL, bind user, password and search base under Active Directory below.",
+  },
+  prune: {
+    name: "prune",
+    label: "Housekeeping",
+    description: "Deletes old samples and events, and stale devices if auto-delete is on.",
+    intervalMs: () => 6 * 60 * 60_000,
+    enabled: () => true,
+  },
+};
