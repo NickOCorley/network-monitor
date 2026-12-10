@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceSsh, devices, events, fdbEntries, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
+import { deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
 import { updateOui } from "@/lib/oui";
@@ -516,6 +516,8 @@ export async function prune(): Promise<string> {
   const keep = ago(config.retentionDays * 24 * 60 * 60_000);
   await db().delete(pingSamples).where(lt(pingSamples.at, keep));
   await db().delete(interfaceSamples).where(lt(interfaceSamples.at, keep));
+  await db().delete(internetSamples).where(lt(internetSamples.at, keep));
+  await db().delete(internetOutages).where(lt(internetOutages.startedAt, ago(365 * 24 * 60 * 60_000)));
   await db()
     .delete(events)
     .where(lt(events.at, ago(Math.max(90, config.retentionDays) * 24 * 60 * 60_000)));

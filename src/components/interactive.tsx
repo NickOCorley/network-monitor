@@ -93,8 +93,8 @@ type ButtonProps = {
   pending?: boolean;
   "aria-label"?: string;
 } & (
-  | { href: string; type?: never; disabled?: never; onClick?: never; name?: never; value?: never }
-  | { href?: never; type?: "button" | "submit"; disabled?: boolean; onClick?: () => void; name?: string; value?: string }
+  | { href: string; /** Open in a new browser tab. */ newTab?: boolean; type?: never; disabled?: never; onClick?: never; name?: never; value?: never }
+  | { href?: never; newTab?: never; type?: "button" | "submit"; disabled?: boolean; onClick?: () => void; name?: string; value?: string }
 );
 
 export function Button({ children, variant = "primary", block, style, pending, "aria-label": ariaLabel, ...rest }: ButtonProps) {
@@ -121,8 +121,8 @@ export function Button({ children, variant = "primary", block, style, pending, "
   );
   if (rest.href !== undefined) {
     const external = !rest.href.startsWith("/");
-    return external ? (
-      <a href={rest.href} aria-label={ariaLabel} style={css} {...handlers}>
+    return external || rest.newTab ? (
+      <a href={rest.href} aria-label={ariaLabel} style={css} {...handlers} {...(rest.newTab ? { target: "_blank", rel: "noopener" } : null)}>
         {content}
       </a>
     ) : (

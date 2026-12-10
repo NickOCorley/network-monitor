@@ -4,7 +4,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { DEVICE_KINDS, deviceSsh, devices, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
+import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
 import { endSession, requireUser } from "@/lib/auth";
 import { JOB_NAMES, type JobName } from "@/lib/job-defs";
 import { SCAN_INTERVALS } from "@/lib/format";
@@ -15,6 +15,7 @@ import { encrypt, saveSettings } from "@/lib/settings-store";
 import { backupDevice } from "@/lib/ssh";
 import { fetchComputers } from "@/poller/ad";
 import { fetchUnifi } from "@/poller/unifi";
+import { addRecommendedTargets, validTarget } from "@/poller/internet";
 import { clearSubnetCache, displayName, logEvent, releaseOrphanAddresses, subnetFor, upsertDevice } from "@/poller/inventory";
 import { getSystem } from "@/poller/snmp";
 
@@ -409,4 +410,61 @@ export async function backupNow(id: number): Promise<FormState> {
   const r = await backupDevice(id);
   revalidatePath(`/devices/${id}`);
   return r.ok ? { ok: r.message } : { error: r.message };
+}
+
+/* --------------------------- Internet monitor --------------------------- */
+
+export async function addInternetTarget(_: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const fieldErrors: Record<string, string> = {};
+  const kind = field(fd, "kind");
+  const role = field(fd, "role");
+  const name = field(fd, "name");
+  let host = field(fd, "host");
+  const query = field(fd, "query");
+  if (kind === "http" && host && !/^https?:\/\//i.test(host)) host = `https://${host}`;
+  if (!name) fieldErrors.name = "Give the check a name.";
+  if (!["ping", "dns", "http"].includes(kind)) fieldErrors.kind = "Pick a check type.";
+  else {
+    const bad = validTarget(kind, host);
+    if (bad) fieldErrors.host = bad;
+  }
+  if (kind === "dns" && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(query)) fieldErrors.query = "Enter a name to look up, like www.google.com.";
+  if (role !== "local" && role !== "internet") fieldErrors.role = "Pick where this check sits.";
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields.", fieldErrors, values: echo(fd) };
+
+  const [row] = await db()
+    .select({ pos: sql<number>`coalesce(max(${internetTargets.position}), -1)::int + 1` })
+    .from(internetTargets);
+  await db()
+    .insert(internetTargets)
+    .values({ name, kind: kind as "ping" | "dns" | "http", role: role as "local" | "internet", host, query: kind === "dns" ? query : "", position: row?.pos ?? 0 });
+  await requestJob("internet");
+  revalidatePath("/internet");
+  return { ok: `${name} added. It's checked within a few seconds.` };
+}
+
+export async function setInternetTargetEnabled(id: number, enabled: boolean) {
+  await requireUser();
+  await db().update(internetTargets).set({ enabled, ...(enabled ? {} : { lastOk: null, lastLatencyMs: null, lastError: null }) }).where(eq(internetTargets.id, id));
+  revalidatePath("/internet");
+}
+
+export async function deleteInternetTarget(id: number) {
+  await requireUser();
+  await db().delete(internetTargets).where(eq(internetTargets.id, id));
+  revalidatePath("/internet");
+}
+
+export async function addRecommendedInternetTargets(): Promise<FormState> {
+  await requireUser();
+  const n = await addRecommendedTargets();
+  await requestJob("internet");
+  revalidatePath("/internet");
+  return n ? { ok: `Added ${n} recommended check${n === 1 ? "" : "s"}.` } : { ok: "All the recommended checks are already on the list." };
+}
+
+export async function checkInternetNow() {
+  await requireUser();
+  await requestJob("internet");
 }

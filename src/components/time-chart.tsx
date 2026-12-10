@@ -1,16 +1,24 @@
 "use client";
 
 /**
- * Line chart over time: one or two series, a crosshair + tooltip that reads every series at the
+ * Line chart over time: one to six series, a crosshair + tooltip that reads every series at the
  * hovered time, optional "no reply" markers, a legend for 2+ series and a table view.
- * Series colors are the validated categorical slots 1 and 2 (blue, orange); status red is only
+ * Series colors are the validated categorical slots in fixed order; status red is only
  * used for the no-reply markers, which always come with a legend label.
  */
 import { useLayoutEffect, useRef, useState, useEffect } from "react";
 import { bps, ms } from "@/lib/format";
 import { color, font, radius, s, shadow, space } from "@/ui/theme";
 
-export const SERIES_COLORS = ["#257de0", "#f47230"] as const;
+/** Validated categorical slots 1–6 (blue, orange, aqua, yellow, magenta, green), each stepped for dark mode. */
+export const SERIES_COLORS = [
+  "light-dark(#257de0, #338ced)",
+  "light-dark(#f47230, #e76624)",
+  "light-dark(#00b894, #00a888)",
+  "light-dark(#f2a600, #d28e05)",
+  "light-dark(#ee7fac, #e24d8b)",
+  "light-dark(#008a17, #0aac23)",
+] as const;
 
 export type Series = { name: string; values: (number | null)[] };
 
@@ -152,14 +160,14 @@ export function TimeChart({
             f > 0 ? <rect key={i} x={x(times[i]!) - 1.5} y={PAD.t + innerH - 10} width={3} height={10} rx={1.5} style={{ fill: color.bad }} /> : null,
           )}
           {series.map((sr, i) => (
-            <path key={sr.name} d={pathFor(sr.values)} fill="none" stroke={SERIES_COLORS[i]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+            <path key={sr.name} d={pathFor(sr.values)} fill="none" strokeWidth={2} style={{ stroke: SERIES_COLORS[i] }} strokeLinejoin="round" strokeLinecap="round" />
           ))}
           {hover !== null ? (
             <g>
               <line x1={hx} x2={hx} y1={PAD.t} y2={PAD.t + innerH} strokeWidth={1} style={{ stroke: color.borderStrong }} />
               {series.map((sr, i) => {
                 const v = sr.values[hover];
-                return v === null || v === undefined ? null : <circle key={sr.name} cx={hx} cy={y(v)} r={4.5} fill={SERIES_COLORS[i]} strokeWidth={2} style={{ stroke: color.surface }} />;
+                return v === null || v === undefined ? null : <circle key={sr.name} cx={hx} cy={y(v)} r={4.5} strokeWidth={2} style={{ fill: SERIES_COLORS[i], stroke: color.surface }} />;
               })}
             </g>
           ) : null}

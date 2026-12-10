@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { devices, events, jobs, subnets } from "@/db/schema";
+import { devices, events, internetOutages, internetTargets, jobs, subnets } from "@/db/schema";
 import { Empty, Page, PageHead, Panel, Stat, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { EventList } from "@/components/event-list";
 import { KindTile } from "@/components/device-icon";
@@ -11,6 +11,7 @@ import { kindLabels, timeAgo } from "@/lib/format";
 import { jobDefs, JOB_NAMES } from "@/lib/job-defs";
 import { ipSortKey } from "@/lib/net";
 import { displayName } from "@/poller/inventory";
+import { diagnose, outageLength } from "@/poller/internet";
 import { Badge } from "@/ui/components";
 import { Button, RowLink, HoverRow } from "@/components/interactive";
 import { Notice } from "@/ui/notice";
@@ -54,6 +55,14 @@ export default async function Dashboard() {
   subnetRows.sort((a, b) => ipSortKey(a.s.cidr.split("/")[0]!) - ipSortKey(b.s.cidr.split("/")[0]!));
   const jobRows = new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
 
+  const netTargets = await db().select().from(internetTargets).where(eq(internetTargets.enabled, true));
+  const netOpen = (await db().select().from(internetOutages).where(isNull(internetOutages.endedAt)).limit(1))[0];
+  const netLast = Math.max(0, ...netTargets.map((t) => t.lastCheckedAt?.getTime() ?? 0));
+  const net = netTargets.length && now - netLast < 3 * 60_000 ? diagnose(netTargets.map((t) => ({ name: t.name, role: t.role, kind: t.kind, ok: t.lastOk }))) : null;
+  const netValue = !net ? "—" : net.state === "ok" || net.state === "partial" ? "Up" : net.state === "internet" ? "Down" : net.state === "local" ? "Local issue" : net.state === "dns" ? "DNS issue" : "—";
+  const netTone = !net ? "info" : net.state === "ok" ? "ok" : net.state === "internet" ? "bad" : "warn";
+  const netDetail = !netTargets.length ? "not set up" : !net ? "no recent results" : netOpen ? `for ${outageLength((now - netOpen.startedAt.getTime()) / 1000)}` : net.state === "partial" ? "some checks failing" : "ISP and DNS answering";
+
   const c = counts ?? { total: 0, monitored: 0, up: 0, down: 0, newToday: 0 };
   const maxKind = Math.max(1, ...kinds.map((k) => k.n));
   const failing = JOB_NAMES.filter((n) => jobDefs[n].enabled() && jobRows.get(n)?.ok === false);
@@ -79,6 +88,7 @@ export default async function Dashboard() {
         <Stat label="Devices up" value={c.up} detail={`of ${c.monitored} monitored`} tone="ok" icon="up" href="/devices?status=up" />
         <Stat label="Devices down" value={c.down} detail={c.down ? "need attention" : "all clear"} tone={c.down ? "bad" : "ok"} icon="down" href="/devices?status=down" />
         <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored`} tone="accent" icon="devices" href="/devices" />
+        <Stat label="Internet" value={netValue} detail={netDetail} tone={netTone} icon="globe" href="/internet" />
         <Stat label="New in 24 h" value={c.newToday} detail="found by scans and syncs" tone="info" icon="new" href="/events?type=new" />
       </div>
 

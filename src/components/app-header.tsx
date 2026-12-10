@@ -14,6 +14,7 @@ export const nav = [
   { href: "/", label: "Dashboard" },
   { href: "/devices", label: "Devices" },
   { href: "/map", label: "Map" },
+  { href: "/internet", label: "Internet" },
   { href: "/subnets", label: "Subnets" },
   { href: "/events", label: "Events" },
   { href: "/settings", label: "Settings" },

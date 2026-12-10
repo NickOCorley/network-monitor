@@ -8,11 +8,13 @@ import { db } from "@/db";
 import { jobs } from "@/db/schema";
 import { JOB_NAMES, jobDefs, type JobName } from "@/lib/job-defs";
 import { loadSettings } from "@/lib/settings-store";
+import { internetChecks } from "./internet";
 import { adSync, configBackupAll, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
 
 /** `manual` is true when the run came from "Run now" in the portal. */
 const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | null>> = {
   ping: pingAll,
+  internet: internetChecks,
   scan: scanDueSubnets,
   identify: () => identifyDevices(),
   oui: ouiUpdate,

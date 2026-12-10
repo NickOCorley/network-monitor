@@ -1,7 +1,7 @@
 /** Background job names, labels and how often they run. Shared by the scheduler and the portal. */
 import { config } from "./config";
 
-export const JOB_NAMES = ["ping", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "prune"] as const;
+export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -12,6 +12,13 @@ export const jobDefs: Record<JobName, JobDef> = {
     label: "Ping checks",
     description: "Pings every monitored device (TCP fallback for hosts that drop ICMP).",
     intervalMs: () => config.pingIntervalSec * 1000,
+    enabled: () => true,
+  },
+  internet: {
+    name: "internet",
+    label: "Internet checks",
+    description: "Every 30 seconds, pings the firewall and services on the internet to tell an ISP outage from a local network problem.",
+    intervalMs: () => 30_000,
     enabled: () => true,
   },
   scan: {

@@ -276,6 +276,61 @@ export const configBackups = pgTable(
   (t) => [index().on(t.deviceId, t.at)],
 );
 
+/**
+ * Internet monitor. Each target is one check: a ping, a DNS lookup or an HTTPS request. "local"
+ * targets (the firewall) sit on this side of the ISP; "internet" targets beyond it. Comparing the two
+ * tells an ISP outage from a problem on the local network.
+ */
+export const internetTargets = pgTable("internet_targets", {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+  kind: text().$type<"ping" | "dns" | "http">().notNull(),
+  role: text().$type<"local" | "internet">().notNull(),
+  /** IP or host to ping, DNS server to ask, or URL to fetch. */
+  host: text().notNull(),
+  /** DNS checks: the name to look up. */
+  query: text().notNull().default(""),
+  enabled: boolean().notNull().default(true),
+  position: integer().notNull().default(0),
+  lastOk: boolean(),
+  lastLatencyMs: real(),
+  lastCheckedAt: timestamp(tz),
+  lastError: text(),
+  /** HTTPS checks against a trace endpoint: the public IP seen, and since when. */
+  detail: text(),
+  detailChangedAt: timestamp(tz),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+});
+
+export const internetSamples = pgTable(
+  "internet_samples",
+  {
+    targetId: integer()
+      .notNull()
+      .references(() => internetTargets.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    ok: boolean().notNull(),
+    latencyMs: real(),
+  },
+  (t) => [index().on(t.targetId, t.at), index().on(t.at)],
+);
+
+/** One row per outage: open while endedAt is null. */
+export const internetOutages = pgTable(
+  "internet_outages",
+  {
+    id: serial().primaryKey(),
+    kind: text().$type<"internet" | "local" | "dns">().notNull(),
+    startedAt: timestamp(tz).notNull(),
+    endedAt: timestamp(tz),
+    detail: text().notNull().default(""),
+  },
+  (t) => [index().on(t.startedAt)],
+);
+
+export type InternetTarget = typeof internetTargets.$inferSelect;
+export type InternetOutage = typeof internetOutages.$inferSelect;
+
 export type Device = typeof devices.$inferSelect;
 export type DeviceSsh = typeof deviceSsh.$inferSelect;
 export type ConfigBackup = typeof configBackups.$inferSelect;
