@@ -11,6 +11,7 @@ import { NavLinks } from "./nav-links";
 export const nav = [
   { href: "/", label: "Dashboard" },
   { href: "/devices", label: "Devices" },
+  { href: "/map", label: "Map" },
   { href: "/subnets", label: "Subnets" },
   { href: "/events", label: "Events" },
   { href: "/settings", label: "Settings" },
@@ -27,7 +28,7 @@ function Brand() {
 function SignOut({ compact }: { compact?: boolean }) {
   return (
     <form action={signOut}>
-      <Button type="submit" variant="ghost" style={{ minHeight: 40, padding: compact ? "8px 12px" : "8px 16px", fontSize: "0.95rem" }}>
+      <Button type="submit" variant="ghost" style={{ minHeight: 40, padding: compact ? "8px 12px" : "8px 16px", fontSize: "0.95rem", whiteSpace: "nowrap" }}>
         Sign out
       </Button>
     </form>
@@ -45,9 +46,11 @@ export function AppHeader({ user }: { user: User }) {
           <div style={{ ...s.between(space.md), flexWrap: "nowrap", paddingLeft: space.lg }}>
             <NavLinks items={nav} />
             <div style={{ ...s.row(space.sm), flexWrap: "nowrap" }}>
-              <span style={{ ...s.small, whiteSpace: "nowrap" }} title={user.via === "ad" ? "Signed in with a domain account" : "Local admin account"}>
-                {user.name}
-              </span>
+              <ShowAbove px={1100}>
+                <span style={{ ...s.small, whiteSpace: "nowrap" }} title={user.via === "ad" ? "Signed in with a domain account" : "Local admin account"}>
+                  {user.name}
+                </span>
+              </ShowAbove>
               <SignOut />
             </div>
           </div>

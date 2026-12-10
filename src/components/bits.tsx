@@ -154,11 +154,12 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   );
 }
 
-/** Label/value list for detail pages. */
+/** Label/value list for detail pages. Rows without a value are left out, so the list only shows what's known. */
 export function Facts({ items }: { items: [string, ReactNode][] }) {
+  const known = items.filter(([, v]) => v !== null && v !== undefined && v !== "" && v !== "—");
   return (
     <dl style={{ display: "grid", gridTemplateColumns: "minmax(110px, max-content) 1fr", gap: "8px 18px", margin: 0, fontSize: "0.92rem" }}>
-      {items.map(([k, v]) => (
+      {known.map(([k, v]) => (
         <div key={k} style={{ display: "contents" }}>
           <dt style={{ color: color.muted, fontWeight: 600 }}>{k}</dt>
           <dd style={{ margin: 0, color: color.text, minWidth: 0, overflowWrap: "anywhere" }}>{v ?? "—"}</dd>

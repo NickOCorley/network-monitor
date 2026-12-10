@@ -38,7 +38,7 @@ export default async function Dashboard() {
     .from(devices)
     .where(and(eq(devices.monitored, true), eq(devices.status, "down")))
     .orderBy(asc(devices.statusChangedAt));
-  const recent = await db().select().from(events).orderBy(desc(events.at)).limit(15);
+  const recent = await db().select().from(events).orderBy(desc(events.at)).limit(12);
   const subnetRows = await db()
     .select({
       s: subnets,
@@ -52,6 +52,7 @@ export default async function Dashboard() {
   const jobRows = new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
 
   const c = counts ?? { total: 0, monitored: 0, up: 0, down: 0, newToday: 0 };
+  const maxKind = Math.max(1, ...kinds.map((k) => k.n));
   const failing = JOB_NAMES.filter((n) => jobDefs[n].enabled() && jobRows.get(n)?.ok === false);
 
   return (
@@ -93,6 +94,7 @@ export default async function Dashboard() {
       ) : null}
 
       <div style={{ ...s.grid(420, space.lg), alignItems: "start" }}>
+        <div style={s.stack(space.lg)}>
         <Panel title={`Down (${downList.length})`} pad={false} actions={downList.length ? <Badge tone="bad">{downList.length} down</Badge> : c.monitored ? <Badge tone="ok">All up</Badge> : null}>
           {downList.length === 0 ? (
             <Empty title="Everything monitored is responding" />
@@ -123,17 +125,6 @@ export default async function Dashboard() {
           )}
         </Panel>
 
-        <Panel
-          title="Recent events"
-          pad={false}
-          actions={
-            <Link href="/events" style={{ ...s.small, color: color.link, fontWeight: 600 }}>
-              All events
-            </Link>
-          }
-        >
-          <EventList events={recent} now={now} />
-        </Panel>
 
         <Panel
           title="Subnets"
@@ -192,12 +183,29 @@ export default async function Dashboard() {
                         {kindLabels[k.kind] ?? k.kind}
                       </RowLink>
                     </td>
-                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{k.n}</td>
+                    <td style={{ ...td, width: "45%" }}>
+                      <div aria-hidden="true" style={{ height: 8, borderRadius: 4, background: color.sunken, overflow: "hidden" }}>
+                        <div style={{ height: "100%", width: `${Math.max(4, (k.n / maxKind) * 100)}%`, borderRadius: 4, background: color.accent }} />
+                      </div>
+                    </td>
+                    <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums", width: 48, color: color.ink, fontWeight: 650 }}>{k.n}</td>
                   </HoverRow>
                 ))}
               </tbody>
             </TableWrap>
           )}
+        </Panel>
+        </div>
+        <Panel
+          title="Recent events"
+          pad={false}
+          actions={
+            <Link href="/events" style={{ ...s.small, color: color.link, fontWeight: 600 }}>
+              All events
+            </Link>
+          }
+        >
+          <EventList events={recent} now={now} />
         </Panel>
       </div>
       <StatusLegend />

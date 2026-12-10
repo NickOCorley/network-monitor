@@ -62,53 +62,65 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
       <AutoRefresh seconds={60} />
       <PageHead title="Devices" intro={`${rows.length} ${filtered ? "matching" : "known"} device${rows.length === 1 ? "" : "s"}. Click one for details, charts and settings.`} />
 
-      <form method="get" noValidate style={{ ...s.grid(190, space.sm), alignItems: "end" }}>
-        <Input name="q" defaultValue={q} placeholder="Search name, IP, MAC, OS…" aria-label="Search devices" />
-        <Select
-          name="status"
-          label="Status"
-          defaultValue={sp.status ?? ""}
-          placeholder="Any status"
-          submitOnChange
-          options={[
-            { value: "up", label: "Up" },
-            { value: "down", label: "Down" },
-            { value: "unknown", label: "Not checked" },
-            { value: "paused", label: "Not monitored" },
-            { value: "stale", label: "Not seen in 14+ days" },
-          ]}
-        />
-        <Select name="kind" label="Type" defaultValue={sp.kind ?? ""} placeholder="Any type" submitOnChange options={DEVICE_KINDS.map((k) => ({ value: k, label: kindLabels[k]! }))} />
-        <Select
-          name="subnet"
-          label="Subnet"
-          defaultValue={sp.subnet ?? ""}
-          placeholder="Any subnet"
-          submitOnChange
-          options={[...subnetList.map((x) => ({ value: String(x.id), label: x.name ? `${x.cidr} · ${x.name}` : x.cidr })), { value: "none", label: "Outside known subnets" }]}
-        />
-        <Select
-          name="source"
-          label="Found by"
-          defaultValue={sp.source ?? ""}
-          placeholder="Any source"
-          submitOnChange
-          options={[
-            { value: "scan", label: "Subnet scan" },
-            { value: "ad", label: "Active Directory" },
-            { value: "unifi", label: "UniFi" },
-            { value: "snmp", label: "SNMP" },
-            { value: "manual", label: "Added by hand" },
-          ]}
-        />
-        <div style={s.row(space.sm)}>
-          <Button type="submit">Search</Button>
-          {filtered ? (
-            <Button href="/devices" variant="ghost">
-              Clear
-            </Button>
-          ) : null}
+      {/* One text field, so Enter submits; the dropdowns submit as soon as they change. */}
+      <form method="get" noValidate role="search" style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "center" }}>
+        <div style={{ position: "relative", flex: "2 1 260px" }}>
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={color.muted} strokeWidth={2} strokeLinecap="round" style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <Input name="q" type="search" defaultValue={q} placeholder="Search name, IP, MAC, vendor, OS…" aria-label="Search devices" style={{ paddingLeft: 42 }} />
         </div>
+        <div style={{ flex: "1 1 150px" }}>
+          <Select
+            name="status"
+            label="Status"
+            defaultValue={sp.status ?? ""}
+            placeholder="Any status"
+            submitOnChange
+            options={[
+              { value: "up", label: "Up" },
+              { value: "down", label: "Down" },
+              { value: "unknown", label: "Not checked" },
+              { value: "paused", label: "Not monitored" },
+              { value: "stale", label: "Not seen in 14+ days" },
+            ]}
+          />
+        </div>
+        <div style={{ flex: "1 1 150px" }}>
+          <Select name="kind" label="Type" defaultValue={sp.kind ?? ""} placeholder="Any type" submitOnChange options={DEVICE_KINDS.map((k) => ({ value: k, label: kindLabels[k]! }))} />
+        </div>
+        <div style={{ flex: "1 1 150px" }}>
+          <Select
+            name="subnet"
+            label="Subnet"
+            defaultValue={sp.subnet ?? ""}
+            placeholder="Any subnet"
+            submitOnChange
+            options={[...subnetList.map((x) => ({ value: String(x.id), label: x.name ? `${x.cidr} · ${x.name}` : x.cidr })), { value: "none", label: "Outside known subnets" }]}
+          />
+        </div>
+        <div style={{ flex: "1 1 150px" }}>
+          <Select
+            name="source"
+            label="Found by"
+            defaultValue={sp.source ?? ""}
+            placeholder="Any source"
+            submitOnChange
+            options={[
+              { value: "scan", label: "Subnet scan" },
+              { value: "ad", label: "Active Directory" },
+              { value: "unifi", label: "UniFi" },
+              { value: "snmp", label: "SNMP" },
+              { value: "manual", label: "Added by hand" },
+            ]}
+          />
+        </div>
+        {filtered ? (
+          <Button href="/devices" variant="ghost" style={{ flex: "none" }}>
+            Clear filters
+          </Button>
+        ) : null}
       </form>
 
       <Panel pad={false}>
@@ -122,13 +134,11 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
               <tr>
                 <th style={th}>Status</th>
                 <th style={th}>Device</th>
-                <th style={th}>IP</th>
-                <th style={th}>MAC / vendor</th>
+                <th style={th}>Address</th>
                 <th style={th}>Type</th>
                 <th style={th}>Connected to</th>
                 <th style={th}>Found by</th>
-                <th style={{ ...th, textAlign: "right" }}>Latency</th>
-                <th style={th}>Last seen</th>
+                <th style={{ ...th, textAlign: "right" }}>Response</th>
               </tr>
             </thead>
             <tbody>
@@ -143,12 +153,14 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                     </RowLink>
                     {d.hostname && d.hostname !== displayName(d) ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.hostname}</div> : null}
                   </td>
-                  <td style={{ ...td, ...mono }}>{d.ip}</td>
                   <td style={td}>
-                    <div style={mono}>{d.mac ?? "—"}</div>
+                    <div style={mono}>{d.ip}</div>
+                    {d.mac ? <div style={{ ...mono, fontSize: "0.76rem", color: color.muted }}>{d.mac}</div> : null}
+                  </td>
+                  <td style={{ ...td, minWidth: 130 }}>
+                    <div style={{ whiteSpace: "nowrap" }}>{kindLabels[d.kind]}</div>
                     {d.vendor ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.vendor}</div> : null}
                   </td>
-                  <td style={{ ...td, whiteSpace: "nowrap" }}>{kindLabels[d.kind]}</td>
                   <td style={{ ...td, fontSize: "0.86rem" }}>
                     {d.uplinkDeviceId && uplinkIp ? (
                       <>
@@ -158,14 +170,15 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
                         {d.uplinkPort ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.uplinkPort}</div> : null}
                       </>
                     ) : (
-                      "—"
+                      <span style={{ color: color.faint }}>—</span>
                     )}
                   </td>
                   <td style={td}>
                     <Sources sources={d.sources} />
                   </td>
-                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{d.status === "up" ? ms(d.latencyMs) : "—"}</td>
-                  <td style={{ ...td, whiteSpace: "nowrap" }}>{timeAgo(d.lastSeenAt, now)}</td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                    {d.status === "up" && d.monitored ? ms(d.latencyMs) : <span style={{ ...s.small, fontSize: "0.82rem" }}>{d.lastSeenAt ? `seen ${timeAgo(d.lastSeenAt, now)}` : "never seen"}</span>}
+                  </td>
                 </HoverRow>
               ))}
             </tbody>

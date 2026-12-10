@@ -57,7 +57,7 @@ from the VM's IP:
 - **ICMP echo**, and TCP 445/3389/22/443/80 (or whatever you set as TCP fallback ports), to monitored hosts.
 - **UDP 161** (SNMP) to switches, the firewall and anything else you poll. On the Sophos, enable
   SNMP on the interface the VM reaches, and add the VM as an SNMP manager.
-- **LDAPS 636** (or LDAP 389) and **DNS 53** to the domain controllers.
+- **LDAPS 636** and **DNS 53** to the domain controllers. Plain LDAP (389) only works if the DCs allow unsigned binds.
 - **HTTPS 443** (UniFi OS) or **8443** (self-hosted controller) to the UniFi controller.
 - **UDP 137** (NetBIOS) to Windows hosts, for their MAC address and name. Windows answers where
   *File and Printer Sharing* is allowed, which is usual on domain networks.

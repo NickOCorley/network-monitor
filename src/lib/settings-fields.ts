@@ -62,8 +62,8 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "AUTO_REMOVE_DAYS", section: "monitoring", label: "Auto-delete devices unseen for (days)", type: "number", default: "0", min: 0, max: 3650, hint: "0 = never. Devices added by hand are kept." },
 
   // Active Directory
-  { key: "AD_URL", section: "ad", label: "Server URL", type: "text", default: "", placeholder: "ldaps://dc01.corp.example.com:636", hint: "ldaps:// (636) where possible, or ldap:// (389).", wide: true },
-  { key: "AD_BIND_USER", section: "ad", label: "Bind user", type: "text", default: "", placeholder: "svc-netmon@corp.example.com" },
+  { key: "AD_URL", section: "ad", label: "Server URL", type: "text", default: "", placeholder: "ldaps://dc01.corp.example.com:636", hint: "Use ldaps://<dc>:636. Most DCs refuse password binds over plain ldap:// (389) because they require LDAP signing.", wide: true },
+  { key: "AD_BIND_USER", section: "ad", label: "Bind user", type: "text", default: "", placeholder: "svc-netmon@corp.example.com", hint: "user@domain, DOMAIN\\user, or just the account name (the domain is added)." },
   { key: "AD_BIND_PASSWORD", section: "ad", label: "Bind password", type: "secret", default: "" },
   { key: "AD_BASE_DN", section: "ad", label: "Search base", type: "text", default: "", placeholder: "DC=corp,DC=example,DC=com", wide: true },
   { key: "AD_COMPUTER_FILTER", section: "ad", label: "Computer filter", type: "text", default: "(operatingSystem=*Server*)", hint: "LDAP filter added to “enabled computer accounts”. (objectClass=computer) imports workstations too.", wide: true },
