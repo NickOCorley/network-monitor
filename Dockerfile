@@ -1,6 +1,6 @@
-# Overhead Zero standard Dockerfile for Next.js client sites (template version 1).
-# COPY VERBATIM to the client repo root. Requires `output: "standalone"` in next.config.ts.
-# Uses npm; if the client repo uses pnpm/yarn, change only the two install/build lines.
+# Based on the Overhead Zero standard Dockerfile for Next.js client sites (template version 1), plus
+# HTTPS: server/https.mjs runs in front of the standalone server.js (see that file), and openssl
+# makes the self-signed certificate. Requires `output: "standalone"` in next.config.ts.
 
 FROM node:24-alpine AS deps
 WORKDIR /app
@@ -22,10 +22,14 @@ RUN npm run build
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=8080 HOSTNAME=0.0.0.0
-RUN addgroup -S -g 1001 nodejs && adduser -S -u 1001 -G nodejs nextjs
+RUN apk add --no-cache openssl \
+ && addgroup -S -g 1001 nodejs && adduser -S -u 1001 -G nodejs nextjs \
+ && mkdir -p /app/tls && chown nextjs:nodejs /app/tls && chmod 0700 /app/tls
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/server/https.mjs ./https.mjs
 USER nextjs
 EXPOSE 8080
-CMD ["node", "server.js"]
+# HTTPS (and plain HTTP redirected to it) on $PORT; Next.js on a private port behind it.
+CMD ["node", "https.mjs"]

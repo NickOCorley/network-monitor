@@ -16,7 +16,7 @@
 set -euo pipefail
 umask 027
 
-UPDATER_VERSION=1
+UPDATER_VERSION=2
 NM_DIR="${NM_DIR:-/opt/network-monitor}"
 CONFIG="$NM_DIR/install.json"
 COMPOSE_FILE_PATH="$NM_DIR/compose.yaml"
@@ -25,6 +25,7 @@ STATE="$NM_DIR/state"
 REQUESTS="$STATE/requests"
 BACKUPS="$NM_DIR/backups"
 REGISTRY_ENV="$SECRETS/registry"
+TLS_DIR="$STATE/app/tls" # the portal's HTTPS certificate (written by the portal, uid 1001)
 DEFAULT_IMAGE="ghcr.io/nickocorley/network-monitor"
 KEEP_BACKUPS=10
 HEALTH_TIMEOUT=300
@@ -77,16 +78,31 @@ host_tz() {
   printf '%s' "$tz"
 }
 
+# This server's names and addresses, for the portal's self-signed HTTPS certificate.
+tls_names() {
+  local n out=()
+  for n in $(hostname -s 2>/dev/null) $(hostname -f 2>/dev/null) $(hostname -I 2>/dev/null); do
+    [[ "$n" =~ ^[A-Za-z0-9.:-]{1,253}$ ]] && out+=("$n")
+  done
+  local IFS=,
+  printf "%s" "${out[*]:0:20}"
+}
+
+# Not cfg: jq's // treats false as missing.
+https_on() { [ "$(jq -r '.https | tostring' "$CONFIG" 2>/dev/null)" != false ]; }
+
 # Writes compose.yaml from install.json. The secrets never appear in it: Docker mounts the files in
 # secrets/ at /run/secrets, so they aren't in the containers' environment either.
 write_compose() {
-  local img ver port lan dbport tz tmp web_net db_ports listen db_host db_url_port
+  local img ver port lan dbport tz tmp web_net db_ports listen db_host db_url_port https names
   img=$(image)
   ver=$(version)
   port=$(cfg port 8080)
   lan=$(cfg lan false)
   dbport=$(cfg dbPort 5432)
   tz=$(host_tz)
+  https=$(https_on && echo on || echo off)
+  names=$(tls_names)
   [[ "$ver" =~ $SEMVER ]] || die "$CONFIG has no valid version"
   valid_port "$port" || die "$CONFIG has an invalid port '$port'"
   valid_port "$dbport" || die "$CONFIG has an invalid dbPort '$dbport'"
@@ -142,6 +158,9 @@ $web_net
       PORT: "$listen"
       APP_VERSION: "$ver"
       TZ: "$tz"
+      # HTTPS on the port above (http:// is redirected to it). Certificate: state/app/tls.
+      NM_HTTPS: "$https"
+      NM_TLS_NAMES: "$names"
       # Shared with the updater. The app can write only to requests/ and app/ in it.
       NM_STATE_DIR: /app/state
     secrets:
@@ -152,6 +171,7 @@ $web_net
     depends_on:
       db:
         condition: service_healthy
+    # Plain HTTP from inside the container is answered for this one path; the rest goes to HTTPS.
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:$listen/api/oz/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -411,7 +431,7 @@ cmd_setup_code() {
   fi
 }
 
-address() { printf 'http://%s:%s' "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(cfg port 8080)"; }
+address() { printf "%s://%s:%s" "$(https_on && echo https || echo http)" "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(cfg port 8080)"; }
 
 cmd_config_show() {
   say "Port:             $(cfg port 8080)"
@@ -423,10 +443,12 @@ cmd_config_show() {
   fi
   say "Image:            $(image)"
   say "Version:          $(version)"
+  if https_on; then say "HTTPS:            on (http:// is redirected to https://; certificate: Settings > HTTPS certificate)"; else say "HTTPS:            off (plain HTTP, for a reverse proxy that does HTTPS)"; fi
   say "Server time zone: $(host_tz) (the portal can use another: Settings > Checks and history)"
   say ""
   say "Change with: sudo network-monitor config port <number>"
   say "             sudo network-monitor config network lan|docker"
+  say "             sudo network-monitor config https on|off"
 }
 
 # Applies a change to install.json, restarts, and goes back to the old settings if the portal
@@ -448,7 +470,13 @@ cmd_config() {
         *) die "usage: network-monitor config network lan|docker" ;;
       esac
       key=lan ;;
-    *) die "unknown setting '$key' (port, network or db-port)" ;;
+    https)
+      case "$value" in
+        on | true) json=true ;;
+        off | false) json=false ;;
+        *) die "usage: network-monitor config https on|off" ;;
+      esac ;;
+    *) die "unknown setting '$key' (port, network, https or db-port)" ;;
   esac
   need_root
   lock wait
@@ -485,6 +513,33 @@ cmd_restore() {
   say "Restored. The portal is starting."
 }
 
+# Shows the HTTPS certificate the portal serves, or (reset) deletes it so the portal makes a new
+# self-signed one: the way back in when an installed certificate has expired and browsers refuse it.
+cmd_certificate() {
+  case "${1:-}" in
+    "")
+      need_root
+      [ -s "$TLS_DIR/cert.pem" ] || die "no certificate yet (HTTPS is $(https_on && echo on || echo off); the portal makes one when it starts)"
+      say "Type:        $(jq -r '.source // "self-signed"' "$TLS_DIR/meta.json" 2>/dev/null || echo unknown)"
+      openssl x509 -in "$TLS_DIR/cert.pem" -noout -subject -issuer -enddate -ext subjectAltName -fingerprint -sha256 2>/dev/null |
+        sed -e 's/^subject=/Issued to:   /' -e 's/^issuer=/Issued by:   /' -e 's/^notAfter=/Expires:     /' -e 's/^sha256 Fingerprint=/SHA-256:     /' -e 's/^X509v3 Subject Alternative Name:.*/Names:/' ;;
+    reset)
+      need_root
+      lock wait
+      say "This deletes the portal's HTTPS certificate (and key). It makes a new self-signed one on restart."
+      read -r -p "Type reset to continue: " answer
+      [ "$answer" = reset ] || die "cancelled"
+      rm -f -- "$TLS_DIR/cert.pem" "$TLS_DIR/key.pem" "$TLS_DIR/meta.json"
+      write_compose
+      compose up -d --remove-orphans >/dev/null 2>&1 || true
+      compose restart web >/dev/null
+      wait_healthy 180 || die "the portal didn't come back up. See: sudo network-monitor logs"
+      say "Done: the portal at $(address) uses a new self-signed certificate."
+      say "Browsers that saw the old one by name may refuse it for a while (HSTS): use the IP address meanwhile." ;;
+    *) die "usage: network-monitor certificate [reset]" ;;
+  esac
+}
+
 usage() {
   cat <<'EOF'
 Usage: network-monitor <command>
@@ -500,6 +555,11 @@ Usage: network-monitor <command>
   config network lan|docker
                     Use the server's own network (lan: MAC addresses and vendors of hosts on its
                     subnets) or Docker's (the default)
+  config https on|off
+                    HTTPS on the portal's port (the default), or plain HTTP behind your own
+                    reverse proxy
+  certificate       Show the HTTPS certificate the portal serves (fingerprint, expiry)
+  certificate reset Delete it; the portal makes a new self-signed one
   restart           Restart the portal
   logs              Follow the portal's log
   run               Process requests from the portal (systemd runs this)
@@ -529,6 +589,7 @@ case "${1:-help}" in
   backup) need_root; f=$(do_backup manual) && say "Saved $f" ;;
   restore) need_root; lock wait; cmd_restore "${2:-}" ;;
   config) cmd_config "${2:-}" "${3:-}" ;;
+  certificate | cert) cmd_certificate "${2:-}" ;;
   write-compose) need_root; write_compose ;;
   restart) need_root; write_compose; compose up -d ;;
   logs) need_root; compose logs -f --tail 200 web ;;

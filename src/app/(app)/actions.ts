@@ -16,6 +16,7 @@ import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { encrypt, saveSettings } from "@/lib/settings-store";
 import { backupDevice } from "@/lib/ssh";
+import { installCertificate, makeSelfSigned, parseNames } from "@/lib/tls";
 import { fetchComputers } from "@/poller/ad";
 import { fetchUnifi } from "@/poller/unifi";
 import { addRecommendedTargets, validTarget } from "@/poller/internet";
@@ -533,4 +534,51 @@ export async function installUpdate(version: string): Promise<FormState> {
   await logEvent({ label: "Updates", type: "changed", message: `Update to ${version} started by ${user.username}` });
   revalidatePath("/settings/updates");
   return { ok: `Installing ${version}. The portal restarts in a minute or two; this page reloads when it's back.` };
+}
+
+/* --------------------------------- HTTPS --------------------------------- */
+
+const MAX_CERT_FILE = 256 * 1024;
+
+/** An uploaded file's bytes; undefined when none was chosen. */
+async function upload(fd: FormData, name: string): Promise<Buffer | undefined | "too big"> {
+  const f = fd.get(name);
+  if (!(f instanceof File) || f.size === 0) return undefined;
+  if (f.size > MAX_CERT_FILE) return "too big";
+  return Buffer.from(await f.arrayBuffer());
+}
+
+export async function installHttpsCertificate(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const [cert, key, chain] = await Promise.all([upload(fd, "cert"), upload(fd, "key"), upload(fd, "chain")]);
+  const big = Object.entries({ cert, key, chain }).filter(([, v]) => v === "too big");
+  if (big.length) return { error: "That file is too big for a certificate or key.", fieldErrors: Object.fromEntries(big.map(([k]) => [k, "Too big (256 KB at most)."])) };
+  if (!cert) return { error: "Choose the certificate file.", fieldErrors: { cert: "Choose the certificate file." } };
+  const r = await installCertificate({
+    cert: cert as Buffer,
+    key: key as Buffer | undefined,
+    chain: chain as Buffer | undefined,
+    password: String(fd.get("password") ?? ""),
+    by: user.username,
+  });
+  if ("error" in r) return { error: r.error, fieldErrors: r.field ? { [r.field]: r.error } : undefined };
+  await logEvent({ label: "HTTPS", type: "changed", message: `HTTPS certificate installed by ${user.username}` });
+  revalidatePath("/settings", "layout");
+  return { ok: r.ok };
+}
+
+export async function makeSelfSignedCertificate(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const { names, bad } = parseNames(field(fd, "names"));
+  if (bad.length) return { error: "Check the names.", fieldErrors: { names: `Not a host name or IP address: ${bad.join(", ")}` }, values: echo(fd) };
+  if (!names.length) return { error: "Check the names.", fieldErrors: { names: "Enter at least one host name or IP address." }, values: echo(fd) };
+  if (names.length > 50) return { error: "Check the names.", fieldErrors: { names: "50 names at most." }, values: echo(fd) };
+  try {
+    await makeSelfSigned(names);
+  } catch (err) {
+    return { error: (err as Error).message, values: echo(fd) };
+  }
+  await logEvent({ label: "HTTPS", type: "changed", message: `New self-signed HTTPS certificate made by ${user.username} for ${names.join(", ")}` });
+  revalidatePath("/settings", "layout");
+  return { ok: "Made a new self-signed certificate. New connections use it within a few seconds: reload the page to see it." };
 }

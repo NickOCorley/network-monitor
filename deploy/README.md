@@ -60,7 +60,7 @@ Settings page (including the time zone; by default it's the server's).
 | `secrets/` | This server's secrets, generated once with `openssl rand`. Only root can open the folder. |
 | `install.json` | Port, network, image and installed version. Written by the installer and the updater. |
 | `compose.yaml` | Written from `install.json` by the updater. Don't edit it: it's rewritten on every update. |
-| `state/` | How the portal and the updater talk (below). |
+| `state/` | How the portal and the updater talk (below). `state/app/tls` holds the portal's HTTPS certificate and key. |
 | `backups/` | Database backups (root only). |
 
 ### What's unique to each install
@@ -90,13 +90,44 @@ network-monitor config                          show them
 sudo network-monitor config port 8443           serve the portal on another port
 sudo network-monitor config network lan         use the server's own network
 sudo network-monitor config network docker      back to Docker's network (the default)
+sudo network-monitor config https off           plain HTTP, for your own reverse proxy (on: the default)
 ```
 
 Each change restarts the portal, and the old setting is put back if it doesn't come up with the new
 one (a port that's already taken, for example).
 
-**HTTPS:** behind a reverse proxy that serves HTTPS and sets `X-Forwarded-Proto`, sign-in cookies are
-marked secure automatically.
+## HTTPS
+
+The portal serves HTTPS on its port. Plain HTTP on the same port is redirected to `https://`, so an
+old `http://server:8080` bookmark still works. Sign-in cookies are marked secure.
+
+**The certificate.** On first start the portal makes a self-signed certificate for the server's
+names and addresses (valid 825 days, renewed automatically). Browsers warn about it, because nobody
+they trust vouches for it; the traffic is encrypted all the same. Check that the fingerprint the
+browser shows matches `sudo network-monitor certificate` before you continue.
+
+To stop the warning, either:
+
+- **install a certificate** under **Settings → HTTPS certificate**: one your certificate authority
+  (AD CS, for example) or a public one issued for the name people use to reach the portal. Upload
+  the certificate and its private key as PEM files (with the intermediates in the certificate file or
+  as a third file), or a PFX/P12 file with its password. The portal checks that the key belongs to
+  the certificate and that it's valid now, then switches to it within a few seconds, with no restart.
+  With an installed certificate the portal also sends HSTS, so browsers only use HTTPS for it;
+- or **trust the self-signed one**: download it from that page and add it to Trusted Root
+  Certification Authorities on the computers that use the portal (or by Group Policy). If the
+  portal is reached by a name the certificate doesn't list, make a new one with that name there.
+
+Use the standard port with `sudo network-monitor config port 443`, so the address is just
+`https://server`.
+
+**Locked out?** If an installed certificate expires, browsers that saw it refuse to continue
+(HSTS). `sudo network-monitor certificate reset` deletes it and the portal goes back to a new
+self-signed certificate; reach it by IP address until you install a renewed one.
+
+**Your own reverse proxy?** Either point it at `https://` (accepting the portal's self-signed
+certificate), or turn the portal's HTTPS off with `sudo network-monitor config https off`. The proxy
+must then set `X-Forwarded-Proto: https`.
 
 ## Updates
 
@@ -139,7 +170,8 @@ sudo network-monitor update       install the newest version now
 sudo network-monitor backup       back up the database now
 sudo network-monitor logs         follow the portal's log
 sudo network-monitor restart      restart the portal
-sudo network-monitor config       port and network (see above)
+sudo network-monitor config       port, network, HTTPS (see above)
+sudo network-monitor certificate  the HTTPS certificate: names, expiry, fingerprint
 ```
 
 To upgrade the installer's own files (the `network-monitor` script and the systemd units), run the

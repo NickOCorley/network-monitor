@@ -1,6 +1,6 @@
 /** The Settings sections, in sidebar order. Pure data: imported by the client sidebar too. */
 
-export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "network" | "monitoring" | "jobs" | "account" | "updates";
+export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "network" | "monitoring" | "jobs" | "account" | "https" | "updates";
 
 export type NavEntry = { key: SectionKey; href: string; label: string; blurb: string };
 
@@ -29,6 +29,7 @@ export const SETTINGS_NAV: { group: string; items: NavEntry[] }[] = [
     group: "System",
     items: [
       { key: "account", href: "/settings/account", label: "Admin account", blurb: "Change the local admin password." },
+      { key: "https", href: "/settings/https", label: "HTTPS certificate", blurb: "The certificate browsers see: self-signed, or one from your certificate authority." },
       { key: "updates", href: "/settings/updates", label: "Updates", blurb: "Which version is installed, and installing new ones automatically." },
     ],
   },

@@ -4,9 +4,12 @@
 #
 #   cp .env.example .env      # then fill in POSTGRES_PASSWORD and SESSION_SECRET (openssl rand -hex 32)
 #   docker compose up -d --build
-#   open http://<vm-ip>:8080/setup   # create the admin account (setup code: docker compose logs web | grep "setup code")
+#   open https://<vm-ip>:8080/setup  # create the admin account (setup code: docker compose logs web | grep "setup code")
 #
-# Data lives in the "pgdata" volume and survives rebuilds and restarts.
+# The portal serves HTTPS with a self-signed certificate (browsers warn until you install your own under
+# Settings → HTTPS certificate); http:// addresses are redirected to https:// on the same port.
+#
+# Data lives in the "pgdata" volume, and the HTTPS certificate in "tls"; both survive rebuilds and restarts.
 
 services:
   db:
@@ -37,9 +40,12 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-netmon}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-netmon}
       # PORT in .env picks the port on the VM (above). Inside the container the app always uses 8080.
       PORT: "8080"
+    volumes:
+      - tls:/app/tls
     depends_on:
       db:
         condition: service_healthy
+    # Plain HTTP from inside the container is answered for this one path; everything else is redirected to HTTPS.
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/api/oz/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -55,3 +61,4 @@ services:
 
 volumes:
   pgdata:
+  tls:

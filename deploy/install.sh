@@ -270,9 +270,17 @@ main() {
   fi
 
   local url
-  url="http://$(hostname -I | awk '{print $1}'):$(jq -r .port "$CONFIG")"
+  local scheme=https
+  [ "$(jq -r '.https | tostring' "$CONFIG")" != false ] || scheme=http
+  url="$scheme://$(hostname -I | awk '{print $1}'):$(jq -r .port "$CONFIG")"
   echo
   say "Slice Network Monitor $(jq -r .version "$CONFIG") is running at $url"
+  if [ "$scheme" = https ]; then
+    echo
+    echo "  It uses a self-signed HTTPS certificate for now, so your browser warns the first time: continue"
+    echo "  to the site. Install your own certificate under Settings > HTTPS certificate."
+    echo "  (This one's fingerprint: sudo network-monitor certificate)"
+  fi
   if [ -s "$NM_DIR/state/app/setup-code" ]; then
     echo
     echo "  Create the admin account: open $url/setup"

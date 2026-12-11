@@ -9,6 +9,7 @@ import { timeAgo } from "@/lib/format";
 import { jobDefs, type JobName } from "@/lib/job-defs";
 import { SECTIONS, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { ouiCount } from "@/lib/oui";
+import { httpsActive, readCertificate } from "@/lib/tls";
 import { readStatus } from "@/lib/updates";
 import { APP_VERSION, compareVersions } from "@/lib/version";
 import { isUnreadable, loadSettings, portalValue, serverTimeZone, settingSource } from "@/lib/settings-store";
@@ -123,13 +124,16 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
   await loadSettings();
   const now = Date.now();
   const rows = await jobRows();
-  const [[profiles], [answering], vendors, [admin], update] = await Promise.all([
+  const [[profiles], [answering], vendors, [admin], update, cert] = await Promise.all([
     db().select({ n: count() }).from(snmpProfiles),
     db().select({ n: count() }).from(devices).where(and(isNotNull(devices.snmpProfileId), isNull(devices.mergedIntoId))),
     ouiCount(),
     db().select().from(localUsers).orderBy(localUsers.id).limit(1),
     readStatus(),
+    readCertificate().catch(() => null),
   ]);
+  const certDays = cert ? Math.floor((cert.validTo.getTime() - now) / 86_400_000) : 0;
+  const certUntil = cert ? `Valid until ${cert.validTo.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.` : "";
   const newer = update?.latest && compareVersions(update.latest, APP_VERSION) > 0 ? update.latest : null;
   const failing = Object.values(jobDefs).filter((d) => d.enabled() && rows.get(d.name)?.ok === false);
   const snmpFailed = (["snmp-poll", "snmp-tables"] as const).map((n) => rows.get(n)).find((r) => r?.ok === false);
@@ -163,6 +167,17 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
     account: admin
       ? { tone: "ok", label: admin.username, summary: `Password last changed ${timeAgo(admin.passwordChangedAt, now)}.` }
       : { tone: "bad", label: "Not created" },
+    https: !httpsActive()
+      ? { tone: "off", label: "Not handled here", summary: "Plain HTTP (development, or NM_HTTPS=off)." }
+      : !cert
+        ? { tone: "bad", label: "No certificate" }
+        : certDays < 0
+          ? { tone: "bad", label: "Expired", summary: `Expired ${cert.validTo.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}. Install a renewed certificate.` }
+          : cert.source === "self-signed"
+            ? { tone: "info", label: "Self-signed", summary: `Browsers warn until you install a certificate. ${certUntil}` }
+            : certDays <= 30
+              ? { tone: "bad", label: `${certDays} days left`, summary: `${cert.subject}. Install the renewed certificate soon.` }
+              : { tone: "ok", label: "Installed", summary: `${cert.subject}, issued by ${cert.issuer}. ${certUntil}` },
     updates: !update
       ? { tone: "off", label: APP_VERSION, summary: "Installed without the updater: update by hand." }
       : newer

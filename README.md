@@ -1,7 +1,7 @@
 # Slice Network Monitor
 
 Self-hosted network monitor for the LAN. It runs in Docker on an Ubuntu VM and serves a web
-portal on port 8080. Everything stays on your network: the database is a local Postgres
+portal over HTTPS on port 8080. Everything stays on your network: the database is a local Postgres
 container, and nothing calls out to the internet.
 
 ## What it does
@@ -49,6 +49,14 @@ by the installer as files only root can open (`/opt/network-monitor/secrets`). T
 are changed with `sudo network-monitor config`, and everything else, time zone included, is edited in
 the portal and applies within a few seconds. Saved passwords and API keys are encrypted with a key
 derived from the session secret, so keep `secrets/` with your backups.
+
+### HTTPS
+
+The portal only talks HTTPS. Out of the box it uses a self-signed certificate, so browsers warn the
+first time; an `http://` address is redirected to `https://` on the same port. To stop the warning,
+install a certificate from your certificate authority (AD CS, for example) or a public one under
+**Settings → HTTPS certificate**: PEM files, or a PFX with its password. It takes effect within a
+few seconds, without a restart. Details: [deploy/README.md](deploy/README.md#https).
 
 Updates install themselves (Settings → Updates), with a database backup first and an automatic
 rollback if the new version doesn't start. See [deploy/README.md](deploy/README.md).
@@ -103,11 +111,15 @@ firewall rule through Group Policy.
 All state is in the `pgdata` volume. `sudo network-monitor backup` saves a dump to
 `/opt/network-monitor/backups` (one is also made before every update). Keep a copy of
 `/opt/network-monitor/secrets` with it: without the session secret, saved passwords can't be read.
+An installed HTTPS certificate and its key are in `/opt/network-monitor/state/app/tls`.
 
 ## How it's built
 
 - **Next.js 16 (App Router, TypeScript), Node 24**, `output: "standalone"`, built with the standard
-  Overhead Zero Dockerfile (port 8080, non-root). UI is the Overhead Zero design system (`src/ui/`,
+  Overhead Zero Dockerfile (port 8080, non-root), plus HTTPS: `server/https.mjs` is the image's
+  entry point. It serves TLS (and redirects plain HTTP) on the port, and runs the standalone
+  `server.js` in the same process on a private loopback port behind it. Certificates are managed by
+  `src/lib/tls.ts` and the Settings → HTTPS certificate page. UI is the Overhead Zero design system (`src/ui/`,
   copied verbatim; only `theme.ts` is editable), with inline styles only.
 - **Settings** are stored in the `settings` table, keyed by the matching environment variable name
   (`src/lib/settings-fields.ts`). Lookup order: portal → environment (development) → default (`src/lib/config.ts`). Secrets are
@@ -134,7 +146,7 @@ All state is in the `pgdata` volume. `sudo network-monitor backup` saves a dump 
 npm install
 docker run -d --name netmon-dev-db -p 5432:5432 -e POSTGRES_PASSWORD=dev postgres:17-alpine
 # .env.local: DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres and SESSION_SECRET (openssl rand -hex 32)
-npm run dev                             # http://localhost:8080
+npm run dev                             # http://localhost:8080 (plain HTTP: HTTPS is only in the image)
 npm run db:generate                     # after changing src/db/schema.ts
 npm run typecheck && npm run build
 ```
