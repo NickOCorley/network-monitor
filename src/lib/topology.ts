@@ -21,8 +21,15 @@ export type MapNode = {
   status?: MapStatus;
   href?: string;
   counts?: { up: number; down: number; total: number };
+  /** Short tag beside the name ("Gateway"). */
+  badge?: string;
+  /** On the way to the gateway: the line from its parent is highlighted. */
+  path?: boolean;
   children: MapNode[];
 };
+
+/** What the page says about the gateway's place on the physical map. */
+export type GatewayPlacement = { name: string; ip: string; parent?: { name: string; kind: DeviceKind }; port?: string | null };
 
 export type MapDevice = {
   id: number;
@@ -76,7 +83,8 @@ function capLeaves(children: MapNode[], moreHref: string): MapNode[] {
   const branches = children.filter((c) => c.children.length);
   const leaves = children.filter((c) => !c.children.length);
   if (leaves.length <= LEAF_LIMIT) return children;
-  const shown = leaves.slice(0, LEAF_LIMIT - 1);
+  // The gateway is never cut.
+  const shown = [...leaves.filter((c) => c.badge), ...leaves.filter((c) => !c.badge)].slice(0, LEAF_LIMIT - 1);
   const rest = leaves.length - shown.length;
   return [...branches, ...shown, { id: `${moreHref}#more`, kind: "group", label: `+${rest} more`, sub: "Show in the device list", href: moreHref, children: [] }];
 }
@@ -94,7 +102,33 @@ function vmHosts(devices: MapDevice[]): Map<number, number> {
   return out;
 }
 
-export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { roots: MapNode[]; located: number; unplaced: number } {
+/**
+ * The gateway: a firewall or router at a subnet's first address, else any firewall or router, else a
+ * device at a first address whose name says it's one (a firewall that hides its MAC and SNMP stays "unknown").
+ */
+export function findGateway(devices: MapDevice[], subnets: MapSubnet[]): MapDevice | undefined {
+  const firstAddress = (d: MapDevice) =>
+    subnets.some((sn) => {
+      const c = parseCidr(sn.cidr);
+      return c && cidrContains(c, d.ip) && ipSortKey(d.ip) === ipSortKey(sn.cidr.split("/")[0]!) + 1;
+    });
+  const gateways = devices.filter((d) => d.kind === "firewall" || d.kind === "router");
+  return (
+    gateways.find(firstAddress) ??
+    gateways[0] ??
+    devices.find((d) => firstAddress(d) && /firewall|sonicwall|sophos|fortigate|pfsense|opnsense|router|gateway|\b(fw|gw|rtr)\d*\b/i.test(`${d.name ?? ""} ${d.hostname ?? ""} ${d.sysName ?? ""}`))
+  );
+}
+
+const GATEWAY_NOTE = "Gateway: traffic to other networks and the internet leaves here";
+
+/** "Seen on Port 24 of Core switch" / "On Wi-Fi via Office AP". */
+function seenOn(port: string | null, parent: MapDevice): string {
+  if (port === "Wi-Fi") return `On Wi-Fi via ${nameOf(parent)}`;
+  return port ? `Seen on ${port} of ${nameOf(parent)}` : `Seen behind ${nameOf(parent)}`;
+}
+
+export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { roots: MapNode[]; located: number; unplaced: number; gateway?: GatewayPlacement } {
   const byId = new Map(devices.map((d) => [d.id, d]));
   const hosts = vmHosts(devices);
   const parent = new Map<number, number>();
@@ -116,12 +150,32 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { root
   const kids = new Map<number, MapDevice[]>();
   for (const [c, p] of parent) kids.set(p, [...(kids.get(p) ?? []), byId.get(c)!]);
 
+  // The gateway and every switch between it and the top of its tree.
+  const gw = findGateway(devices, subnets);
+  const onPath = new Set<number>();
+  for (let p = gw?.id; p !== undefined; p = parent.get(p)) onPath.add(p);
+
   const build = (d: MapDevice): MapNode => {
     const children = (kids.get(d.id) ?? []).sort(byKindThenIp).map(build);
     const onHost = hosts.has(d.id);
-    const port = onHost ? `${d.ip} · VM` : d.uplinkPort && parent.has(d.id) ? `${d.ip} · ${d.uplinkPort}` : d.ip;
+    const up = parent.has(d.id) ? byId.get(parent.get(d.id)!)! : undefined;
+    const port = onHost ? `${d.ip} · VM` : d.uplinkPort && up ? `${d.ip} · ${d.uplinkPort}` : d.ip;
     const node = deviceNode(d, port, capLeaves(children, `/devices/${d.id}`));
     if (children.length) node.counts = countsOf(kids.get(d.id)!);
+    // Why it's drawn here, for the tooltip.
+    const where = onHost && up ? `VM on ${nameOf(up)} (same switch port)` : up ? seenOn(d.uplinkPort, up) : null;
+    if (gw && d.id === gw.id) {
+      node.badge = "Gateway";
+      node.detail = [GATEWAY_NOTE, ...(where ? [where] : []), ...(node.detail ?? [])];
+    } else if (where) node.detail = [where, ...(node.detail ?? [])];
+    if (onPath.has(d.id)) {
+      node.path = Boolean(up);
+      if (gw && d.id !== gw.id) {
+        const next = children.find((c) => c.path);
+        const viaPort = parent.get(gw.id) === d.id ? gw.uplinkPort : null;
+        node.detail = [viaPort ? `The gateway (${nameOf(gw)}) is on ${viaPort}` : `On the way to the gateway${next ? ` via ${next.label}` : ""}`, ...(node.detail ?? [])];
+      }
+    }
     return node;
   };
 
@@ -134,13 +188,24 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { root
     const groups: MapNode[] = [];
     for (const sn of [...subnets].sort((a, b) => ipSortKey(a.cidr.split("/")[0]!) - ipSortKey(b.cidr.split("/")[0]!))) {
       const inSn = loose.filter((d) => d.subnetId === sn.id).sort(byKindThenIp);
-      if (inSn.length) groups.push(subnetGroup(sn, inSn, inSn.map((d) => deviceNode(d, d.ip))));
+      if (inSn.length) groups.push(subnetGroup(sn, inSn, inSn.map(looseNode)));
     }
     const other = loose.filter((d) => !d.subnetId || !subnets.some((s) => s.id === d.subnetId)).sort(byKindThenIp);
-    if (other.length) groups.push({ id: "g-other", kind: "group", label: "Other addresses", sub: "Outside your subnets", counts: countsOf(other), href: "/devices?subnet=none", children: capLeaves(other.map((d) => deviceNode(d, d.ip)), "/devices?subnet=none") });
+    if (other.length) groups.push({ id: "g-other", kind: "group", label: "Other addresses", sub: "Outside your subnets", counts: countsOf(other), href: "/devices?subnet=none", children: capLeaves(other.map(looseNode), "/devices?subnet=none") });
     out.push({ id: "g-unplaced", kind: "group", label: "Not located yet", sub: "No switch port or AP known", counts: countsOf(loose), children: groups });
   }
-  return { roots: out, located: parent.size, unplaced: loose.length };
+  const gwParent = gw && parent.has(gw.id) ? byId.get(parent.get(gw.id)!)! : undefined;
+  const gateway: GatewayPlacement | undefined = gw ? { name: nameOf(gw), ip: gw.ip, parent: gwParent ? { name: nameOf(gwParent), kind: gwParent.kind } : undefined, port: gw.uplinkPort } : undefined;
+  return { roots: out, located: parent.size, unplaced: loose.length, gateway };
+
+  function looseNode(d: MapDevice): MapNode {
+    const node = deviceNode(d, d.ip);
+    if (gw && d.id === gw.id) {
+      node.badge = "Gateway";
+      node.detail = [GATEWAY_NOTE, ...(node.detail ?? [])];
+    }
+    return node;
+  }
 }
 
 function subnetGroup(sn: MapSubnet, list: MapDevice[], children: MapNode[]): MapNode {
@@ -158,18 +223,7 @@ function subnetGroup(sn: MapSubnet, list: MapDevice[], children: MapNode[]): Map
 export function subnetTree(devices: MapDevice[], subnets: MapSubnet[]): { roots: MapNode[] } {
   const hosts = vmHosts(devices);
   const byId = new Map(devices.map((d) => [d.id, d]));
-  // The gateway: a firewall or router at a subnet's first address, else any firewall or router, else a
-  // device at a first address whose name says it's one (a firewall that hides its MAC and SNMP stays "unknown").
-  const firstAddress = (d: MapDevice) =>
-    subnets.some((sn) => {
-      const c = parseCidr(sn.cidr);
-      return c && cidrContains(c, d.ip) && ipSortKey(d.ip) === ipSortKey(sn.cidr.split("/")[0]!) + 1;
-    });
-  const gateways = devices.filter((d) => d.kind === "firewall" || d.kind === "router");
-  const gateway =
-    gateways.find(firstAddress) ??
-    gateways[0] ??
-    devices.find((d) => firstAddress(d) && /firewall|sonicwall|sophos|fortigate|pfsense|opnsense|router|gateway|\b(fw|gw|rtr)\d*\b/i.test(`${d.name ?? ""} ${d.hostname ?? ""} ${d.sysName ?? ""}`));
+  const gateway = findGateway(devices, subnets);
 
   const subnetNodes: MapNode[] = [];
   const sorted = [...subnets].sort((a, b) => ipSortKey(a.cidr.split("/")[0]!) - ipSortKey(b.cidr.split("/")[0]!));
@@ -202,7 +256,9 @@ export function subnetTree(devices: MapDevice[], subnets: MapSubnet[]): { roots:
   if (other.length) subnetNodes.push({ id: "g-other", kind: "group", label: "Other addresses", sub: "Outside your subnets", counts: countsOf(other), href: "/devices?subnet=none", children: capLeaves(groupFor(other), "/devices?subnet=none") });
 
   if (!gateway) return { roots: subnetNodes };
-  const root = deviceNode(gateway, `${gateway.ip} · gateway`, subnetNodes);
+  const root = deviceNode(gateway, gateway.ip, subnetNodes);
+  root.badge = "Gateway";
+  root.detail = [GATEWAY_NOTE, ...(root.detail ?? [])];
   root.counts = countsOf(devices);
   return { roots: [root] };
 }

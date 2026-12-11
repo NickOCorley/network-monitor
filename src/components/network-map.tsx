@@ -36,6 +36,15 @@ function Dot({ status }: { status: MapStatus }) {
   return <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: "50%", flex: "none", boxSizing: "border-box", background: status === "unknown" || status === "paused" ? "transparent" : c, border: `2px solid ${c}` }} />;
 }
 
+/** A small accent tag beside a name ("Gateway"). */
+function Badge({ children }: { children: ReactNode }) {
+  return (
+    <span style={{ flex: "none", padding: "1px 7px", borderRadius: radius.pill, background: color.accentSoft, color: color.accentStrong, fontSize: "0.66rem", fontWeight: 750, letterSpacing: "0.02em", lineHeight: 1.5 }}>
+      {children}
+    </span>
+  );
+}
+
 /* ------------------------------ Layout ------------------------------ */
 
 type Box = { node: MapNode; x: number; y: number; w: number; h: number; leaf: boolean };
@@ -59,6 +68,8 @@ function layout(roots: MapNode[]) {
 
   const boxes: Box[] = [];
   const edges: string[] = [];
+  /** The line from a parent down to the child on the way to the gateway, drawn on top in the accent color. */
+  const pathEdges: string[] = [];
   const place = (n: MapNode, x: number, y: number) => {
     const sz = sizes.get(n) ?? { w: NODE_W, h: NODE_H, rowW: 0 };
     const nx = x + (sz.w - NODE_W) / 2;
@@ -70,12 +81,18 @@ function layout(roots: MapNode[]) {
     const top = y + NODE_H + V_GAP;
     let cx = x + (sz.w - sz.rowW) / 2;
     const drops: number[] = [];
+    // Where the path to the gateway leaves the bus.
+    let pathX: number | null = null;
     if (leaves.length) {
       const spine = cx + 6;
       leaves.forEach((l, i) => {
         const ly = top + i * (LEAF_H + LEAF_GAP);
         boxes.push({ node: l, x: cx + INDENT, y: ly, w: NODE_W, h: LEAF_H, leaf: true });
         edges.push(`M${spine} ${ly + LEAF_H / 2}H${cx + INDENT}`);
+        if (l.path) {
+          pathX = spine;
+          pathEdges.push(`M${spine} ${busY}V${ly + LEAF_H / 2}H${cx + INDENT}`);
+        }
       });
       edges.push(`M${spine} ${busY}V${top + (leaves.length - 1) * (LEAF_H + LEAF_GAP) + LEAF_H / 2}`);
       drops.push(spine);
@@ -85,6 +102,10 @@ function layout(roots: MapNode[]) {
       const bs = sizes.get(b)!;
       const bx = cx + bs.w / 2;
       edges.push(`M${bx} ${busY}V${top}`);
+      if (b.path) {
+        pathX = bx;
+        pathEdges.push(`M${bx} ${busY}V${top}`);
+      }
       drops.push(bx);
       place(b, cx, top);
       cx += bs.w + H_GAP;
@@ -93,6 +114,7 @@ function layout(roots: MapNode[]) {
     const lo = Math.min(px, ...drops);
     const hi = Math.max(px, ...drops);
     if (hi > lo) edges.push(`M${lo} ${busY}H${hi}`);
+    if (pathX !== null) pathEdges.push(`M${px} ${y + NODE_H}V${busY}H${pathX}`);
   };
 
   let x = PAD;
@@ -103,7 +125,7 @@ function layout(roots: MapNode[]) {
     x += sz.w + ROOT_GAP;
     height = Math.max(height, sz.h);
   }
-  return { boxes, edges, width: Math.max(x - ROOT_GAP + PAD, NODE_W + 2 * PAD), height: height + 2 * PAD };
+  return { boxes, edges, pathEdges, width: Math.max(x - ROOT_GAP + PAD, NODE_W + 2 * PAD), height: height + 2 * PAD };
 }
 
 /* ------------------------------ Map ------------------------------ */
@@ -111,13 +133,13 @@ function layout(roots: MapNode[]) {
 const matches = (n: MapNode, q: string) => !q || [n.label, n.sub, ...(n.detail ?? [])].some((t) => t?.toLowerCase().includes(q));
 
 function describe(n: MapNode): string {
-  const parts = [n.label, n.kind === "subnet" || n.kind === "group" ? null : (kindLabels[n.kind] ?? n.kind), n.status ? STATUS[n.status].label : null, n.sub];
+  const parts = [n.label, n.badge, n.kind === "subnet" || n.kind === "group" ? null : (kindLabels[n.kind] ?? n.kind), n.status ? STATUS[n.status].label : null, n.sub];
   if (n.counts) parts.push(`${n.counts.total} devices, ${n.counts.down} down`);
   return parts.filter(Boolean).join(", ");
 }
 
 export function NetworkMap({ roots, emptyHint }: { roots: MapNode[]; emptyHint?: ReactNode }) {
-  const { boxes, edges, width, height } = useMemo(() => layout(roots), [roots]);
+  const { boxes, edges, pathEdges, width, height } = useMemo(() => layout(roots), [roots]);
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const [vp, setVp] = useState({ w: 900, h: 560 });
@@ -261,6 +283,7 @@ export function NetworkMap({ roots, emptyHint }: { roots: MapNode[]; emptyHint?:
           <div style={{ position: "absolute", left: 0, top: 0, width, height, transformOrigin: "0 0", transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
             <svg width={width} height={height} style={{ position: "absolute", inset: 0, overflow: "visible" }} aria-hidden="true">
               <path d={edges.join("")} fill="none" strokeWidth={1.5} strokeOpacity={0.7} style={{ stroke: color.borderStrong }} />
+              {pathEdges.length ? <path d={pathEdges.join("")} fill="none" strokeWidth={2.5} strokeLinejoin="round" style={{ stroke: color.accent }} /> : null}
             </svg>
             {boxes.map((b) => (
               <MapCard key={b.node.id} box={b} dim={Boolean(query) && !matches(b.node, query)} hit={Boolean(query) && matches(b.node, query)} onHover={setHover} />
@@ -294,6 +317,7 @@ function MapCard({ box, dim, hit, onHover }: { box: Box; dim: boolean; hit: bool
   const n = box.node;
   const group = n.kind === "subnet" || n.kind === "group";
   const down = n.status === "down";
+  const tagged = Boolean(n.badge);
   const style: CSSProperties = {
     position: "absolute",
     left: box.x,
@@ -306,7 +330,7 @@ function MapCard({ box, dim, hit, onHover }: { box: Box; dim: boolean; hit: bool
     gap: 10,
     padding: box.leaf ? "0 10px" : "0 12px",
     borderRadius: box.leaf ? radius.md : 12,
-    border: `${hit || down ? 2 : 1}px ${n.kind === "group" ? "dashed" : "solid"} ${hit ? color.accentStrong : down ? color.bad : over ? color.borderStrong : color.border}`,
+    border: `${hit || down || tagged ? 2 : 1}px ${n.kind === "group" ? "dashed" : "solid"} ${hit ? color.accentStrong : down ? color.bad : tagged ? color.accent : over ? color.borderStrong : color.border}`,
     background: down ? color.badBg : group ? color.surface : color.surface,
     boxShadow: over ? shadow.raised : box.leaf ? "none" : shadow.card,
     color: color.text,
@@ -316,14 +340,17 @@ function MapCard({ box, dim, hit, onHover }: { box: Box; dim: boolean; hit: bool
     transition: "transform 160ms cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 180ms ease, border-color 150ms ease, opacity 150ms ease",
     cursor: n.href ? "pointer" : "default",
   };
-  const iconTint = down ? color.bad : group ? color.accentStrong : color.text;
+  const iconTint = down ? color.bad : group || tagged ? color.accentStrong : color.text;
   const body = (
     <>
-      <span style={{ display: "grid", placeItems: "center", width: box.leaf ? 28 : 34, height: box.leaf ? 28 : 34, flex: "none", borderRadius: radius.sm, background: down ? mix(color.bad, 12) : group ? color.accentSoft : color.sunken, color: iconTint }}>
+      <span style={{ display: "grid", placeItems: "center", width: box.leaf ? 28 : 34, height: box.leaf ? 28 : 34, flex: "none", borderRadius: radius.sm, background: down ? mix(color.bad, 12) : group || tagged ? color.accentSoft : color.sunken, color: iconTint }}>
         <KindIcon kind={n.kind} size={box.leaf ? 16 : 19} />
       </span>
       <span style={{ ...s.stack(1), minWidth: 0, flex: 1 }}>
-        <span style={{ fontWeight: 700, fontSize: box.leaf ? "0.85rem" : "0.92rem", color: color.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontFamily: group && n.kind === "subnet" ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" : undefined }}>{n.label}</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <span style={{ fontWeight: 700, fontSize: box.leaf ? "0.85rem" : "0.92rem", color: color.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontFamily: group && n.kind === "subnet" ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" : undefined }}>{n.label}</span>
+          {n.badge ? <Badge>{n.badge}</Badge> : null}
+        </span>
         {n.sub || n.counts ? (
           <span style={{ fontSize: "0.74rem", color: color.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
             {group && n.counts ? `${n.counts.total} device${n.counts.total === 1 ? "" : "s"}${n.counts.down ? ` · ${n.counts.down} down` : ""}${n.sub ? ` · ${n.sub}` : ""}` : n.sub}
@@ -399,6 +426,7 @@ function Outline({ nodes, query, depth = 0 }: { nodes: MapNode[]; query: string;
               ) : (
                 <strong style={{ color: color.ink }}>{n.label}</strong>
               )}
+              {n.badge ? <Badge>{n.badge}</Badge> : null}
               {n.status ? (
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: "0.78rem", color: n.status === "down" ? color.bad : color.muted, fontWeight: n.status === "down" ? 700 : 500 }}>
                   <Dot status={n.status} />
@@ -416,7 +444,7 @@ function Outline({ nodes, query, depth = 0 }: { nodes: MapNode[]; query: string;
   );
 }
 
-export function MapLegend() {
+export function MapLegend({ gatewayPath = false }: { gatewayPath?: boolean }) {
   return (
     <div style={{ ...s.row(space.md), ...s.small, fontSize: "0.82rem" }}>
       {(Object.keys(STATUS) as MapStatus[]).map((k) => (
@@ -425,6 +453,12 @@ export function MapLegend() {
           {STATUS[k].label}
         </span>
       ))}
+      {gatewayPath ? (
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span aria-hidden="true" style={{ width: 18, height: 3, borderRadius: 2, background: color.accent }} />
+          Path to the gateway
+        </span>
+      ) : null}
     </div>
   );
 }

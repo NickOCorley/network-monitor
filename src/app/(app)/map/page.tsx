@@ -13,7 +13,11 @@ import { color, mix, radius, s, space } from "@/ui/theme";
 export const metadata: Metadata = { title: "Network map" };
 
 const VIEWS = [
-  { value: "physical", label: "Physical", hint: "Switches and APs with what's plugged into them, and Hyper-V hosts with their VMs." },
+  {
+    value: "physical",
+    label: "Physical",
+    hint: "How things are wired: each device sits under the switch port or AP where its MAC address is seen, and Hyper-V hosts hold their VMs.",
+  },
   { value: "subnets", label: "Subnets", hint: "The gateway, each subnet, and the devices in it." },
 ] as const;
 
@@ -54,6 +58,7 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
   const view = sp.view === "subnets" || sp.view === "physical" ? sp.view : physical.located ? "physical" : "subnets";
   const roots = view === "physical" ? physical.roots : subnetTree(list, subnetRows).roots;
   const hint = VIEWS.find((v) => v.value === view)!.hint;
+  const gw = physical.gateway;
 
   return (
     <Page>
@@ -89,8 +94,17 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
             );
           })}
         </nav>
-        <MapLegend />
+        <MapLegend gatewayPath={view === "physical" && Boolean(gw?.parent)} />
       </div>
+
+      {view === "physical" && gw?.parent ? (
+        <Notice tone="info" title={`Why ${gw.name} isn't at the top`}>
+          This view follows the cables, not the direction traffic flows. {gw.name} ({gw.ip}) is your gateway, and its MAC address is seen on{" "}
+          {gw.port ? `${gw.port} of ` : ""}
+          {gw.parent.name}, so it&apos;s drawn under that {gw.parent.kind === "ap" ? "access point" : gw.parent.kind === "switch" ? "switch" : "device"}. Traffic bound for the
+          internet follows the highlighted line through {gw.parent.name} to {gw.name}, which sends it out.
+        </Notice>
+      ) : null}
 
       {view === "physical" && physical.unplaced > 0 ? (
         <Notice tone="info">
