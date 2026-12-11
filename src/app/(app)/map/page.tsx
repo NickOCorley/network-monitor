@@ -16,7 +16,7 @@ const VIEWS = [
   {
     value: "physical",
     label: "Physical",
-    hint: "How things are wired: each device sits under the switch port or AP where its MAC address is seen, and Hyper-V hosts hold their VMs.",
+    hint: "How things are wired: each device sits under the switch port or AP where its MAC address is seen. Devices sharing one port sit behind the AP, VM host or phone on it, or are boxed together under the port.",
   },
   { value: "subnets", label: "Subnets", hint: "The gateway, each subnet, and the devices in it." },
 ] as const;
@@ -33,6 +33,7 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
         hostname: devices.hostname,
         sysName: devices.sysName,
         kind: devices.kind,
+        os: devices.os,
         status: devices.status,
         monitored: devices.monitored,
         vendor: devices.vendor,

@@ -189,9 +189,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
       </div>
 
       {portView ? (
-        <Panel title="Ports">
-          <SwitchPorts units={portView.units} hiddenUnits={portView.hiddenUnits} lags={portView.lags} attachments={portView.attachments} />
-        </Panel>
+        <SwitchPorts units={portView.units} hiddenUnits={portView.hiddenUnits} lags={portView.lags} attachments={portView.attachments} />
       ) : null}
 
       <Panel

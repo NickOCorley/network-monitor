@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type Subnet } from "@/db/schema";
+import { deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type DeviceKind, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
 import { updateOui } from "@/lib/oui";
@@ -172,17 +172,30 @@ export async function ouiUpdate(): Promise<string> {
 /* SNMP                                                                 */
 /* ------------------------------------------------------------------ */
 
+/** Network gear: SNMP is often turned on after the device was first found, so it is retried sooner. */
+const SNMP_INFRA_KINDS: DeviceKind[] = ["ap", "switch", "router", "firewall"];
+const SNMP_RETRY_MIN = 24 * 60;
+const SNMP_INFRA_RETRY_MIN = 60;
+
 /**
  * Tries each SNMP profile against devices that don't have one yet: once a day per device on the
- * schedule, or every device straight away when run by hand (after SNMP was just turned on somewhere).
+ * schedule (hourly for network gear, and straight away after a device restarts), or every device
+ * straight away when run by hand (after SNMP was just turned on somewhere).
  */
 export async function snmpDiscover({ retryAll = false }: { retryAll?: boolean } = {}): Promise<string> {
   const profiles = await db().select().from(snmpProfiles).orderBy(asc(snmpProfiles.priority), asc(snmpProfiles.id));
   if (!profiles.length) return "No SNMP profiles configured";
+  const due = or(
+    isNull(devices.snmpTriedAt),
+    lt(devices.snmpTriedAt, ago(minutes(SNMP_RETRY_MIN))),
+    and(or(inArray(devices.kind, SNMP_INFRA_KINDS), sql`'unifi' = any(${devices.sources})`), lt(devices.snmpTriedAt, ago(minutes(SNMP_INFRA_RETRY_MIN)))),
+    // Restarted since the last try (uptime from UniFi or an earlier poll): often how a new SNMP setting is applied.
+    and(isNotNull(devices.uptimeSec), sql`${devices.snmpTriedAt} < now() - make_interval(secs => ${devices.uptimeSec})`),
+  );
   const candidates = await db()
     .select()
     .from(devices)
-    .where(and(isNull(devices.snmpProfileId), isNull(devices.mergedIntoId), eq(devices.status, "up"), retryAll ? undefined : or(isNull(devices.snmpTriedAt), lt(devices.snmpTriedAt, ago(minutes(24 * 60))))));
+    .where(and(isNull(devices.snmpProfileId), isNull(devices.mergedIntoId), eq(devices.status, "up"), retryAll ? undefined : due));
 
   let found = 0;
   await mapLimit(candidates, 16, async (d) => {
@@ -202,7 +215,12 @@ export async function snmpDiscover({ retryAll = false }: { retryAll?: boolean } 
       }
     }
     // Infrastructure that doesn't answer is worth a note on its page; most PCs never run SNMP.
-    const note = answered ? {} : { snmpError: `No answer to SNMP (tried ${profiles.map((p) => p.name).join(", ")}). The device may not allow SNMP from this monitor's address.` };
+    const infra = SNMP_INFRA_KINDS.includes(d.kind) || d.sources.includes("unifi");
+    const note = answered
+      ? {}
+      : {
+          snmpError: `No answer to SNMP (tried ${profiles.map((p) => p.name).join(", ")}). The device may not allow SNMP from this monitor's address, or its community or user doesn't match a profile. Tried again ${infra ? "every hour" : "once a day"}, or run SNMP discovery in Settings → SNMP to try now.`,
+        };
     await db().update(devices).set({ snmpTriedAt: new Date(), ...note }).where(eq(devices.id, d.id));
   });
   return `${candidates.length} tried · ${found} answered${retryAll ? " (retried every device)" : ""}`;

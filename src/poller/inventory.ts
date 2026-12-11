@@ -46,7 +46,7 @@ export function inferKind(d: { mac?: string | null; sysDescr?: string | null; sy
   const descr = `${d.sysDescr ?? ""} ${d.model ?? ""}`.toLowerCase();
   const os = (d.os ?? "").toLowerCase();
   const vendor = (d.vendor ?? vendorFromMac(d.mac) ?? "").toLowerCase();
-  const virtual = /hyper-v|vmware|virtualbox|qemu|xen/.test(vendor);
+  const virtual = /hyper-v|vmware|virtualbox|qemu|xen|proxmox/.test(vendor);
 
   if (/sophos|sfos|fortigate|pfsense|opnsense|firewall|asa\b/.test(descr)) return "firewall";
   if (/uap|u6-|u7-|access point/.test(descr)) return "ap";
@@ -182,14 +182,17 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     if (v) update.vendor = v;
   }
   if (!existing.kindLocked) {
+    // UniFi's own word on its gear stands between syncs: an AP's SNMP sysDescr is often a bare
+    // "Linux ...", which would otherwise make it a server after every SNMP poll.
+    const unifiOwned = existing.unifiId && (["ap", "switch", "router"] as DeviceKind[]).includes(existing.kind) ? existing.kind : null;
     const kind = inferKind({
+      unifiKind: unifiKind ?? unifiOwned,
       mac,
       sysDescr: (update.sysDescr as string | undefined) ?? existing.sysDescr,
       sysObjectId: (update.sysObjectId as string | undefined) ?? existing.sysObjectId,
       os: (update.os as string | undefined) ?? existing.os,
       model: (update.model as string | undefined) ?? existing.model,
       vendor: (update.vendor as string | undefined) ?? existing.vendor,
-      unifiKind,
     });
     if (kind && kind !== existing.kind) update.kind = kind;
   }

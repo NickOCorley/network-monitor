@@ -77,6 +77,7 @@ const OUI: Record<string, string> = {
   "080027": "VirtualBox",
   "525400": "QEMU/KVM",
   "00163e": "Xen",
+  "bc2411": "Proxmox VM",
   "245a4c": "Ubiquiti",
   "7483c2": "Ubiquiti",
   "fcecda": "Ubiquiti",
