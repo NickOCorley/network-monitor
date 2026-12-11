@@ -1,7 +1,7 @@
 /** Server-side pieces shared by the Settings pages. */
 import { and, count, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { devices, jobs, snmpProfiles } from "@/db/schema";
+import { devices, jobs, localUsers, snmpProfiles } from "@/db/schema";
 import { Panel, TableWrap, td, th } from "@/components/bits";
 import { HoverRow } from "@/components/interactive";
 import { config } from "@/lib/config";
@@ -9,7 +9,9 @@ import { timeAgo } from "@/lib/format";
 import { jobDefs, type JobName } from "@/lib/job-defs";
 import { SECTIONS, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { ouiCount } from "@/lib/oui";
-import { isUnreadable, loadSettings, portalValue, settingSource } from "@/lib/settings-store";
+import { readStatus } from "@/lib/updates";
+import { APP_VERSION, compareVersions } from "@/lib/version";
+import { isUnreadable, loadSettings, portalValue, serverTimeZone, settingSource } from "@/lib/settings-store";
 import { Badge } from "@/ui/components";
 import { color, s, space } from "@/ui/theme";
 import type { SectionKey, SectionStatus } from "./sections";
@@ -18,7 +20,9 @@ import { SettingsSectionForm, type FieldState } from "./settings-section";
 
 /** What each field currently is (portal → .env → default). Secrets only report whether one is set. */
 export function fieldStates(section: SettingSection): FieldState[] {
-  return SETTING_FIELDS.filter((f) => f.section === section).map((field) => {
+  return SETTING_FIELDS.filter((f) => f.section === section).map((f) => {
+    // An empty time zone means the server's, so show which one that is.
+    const field = f.key === "TIME_ZONE" ? { ...f, placeholder: `${serverTimeZone()} (the server's)` } : f;
     const source = settingSource(field.key);
     const current = portalValue(field.key) ?? process.env[field.key]?.trim() ?? field.default;
     if (field.type === "secret") return { field, value: "", source, secretSet: Boolean(current), unreadable: isUnreadable(field.key) };
@@ -119,11 +123,14 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
   await loadSettings();
   const now = Date.now();
   const rows = await jobRows();
-  const [[profiles], [answering], vendors] = await Promise.all([
+  const [[profiles], [answering], vendors, [admin], update] = await Promise.all([
     db().select({ n: count() }).from(snmpProfiles),
     db().select({ n: count() }).from(devices).where(and(isNotNull(devices.snmpProfileId), isNull(devices.mergedIntoId))),
     ouiCount(),
+    db().select().from(localUsers).orderBy(localUsers.id).limit(1),
+    readStatus(),
   ]);
+  const newer = update?.latest && compareVersions(update.latest, APP_VERSION) > 0 ? update.latest : null;
   const failing = Object.values(jobDefs).filter((d) => d.enabled() && rows.get(d.name)?.ok === false);
   const snmpFailed = (["snmp-poll", "snmp-tables"] as const).map((n) => rows.get(n)).find((r) => r?.ok === false);
   const dns = config.dnsServers;
@@ -153,6 +160,14 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
       label: "",
       summary: `Checked every ${config.pingIntervalSec}s, down after ${config.downAfterFails} missed. History kept ${config.retentionDays} days.`,
     },
+    account: admin
+      ? { tone: "ok", label: admin.username, summary: `Password last changed ${timeAgo(admin.passwordChangedAt, now)}.` }
+      : { tone: "bad", label: "Not created" },
+    updates: !update
+      ? { tone: "off", label: APP_VERSION, summary: "Installed without the updater: update by hand." }
+      : newer
+        ? { tone: "info", label: `${newer} available`, summary: config.updates.auto ? `Installs automatically at ${String(config.updates.hour).padStart(2, "0")}:00.` : "Automatic updates are off." }
+        : { tone: "ok", label: "Up to date", summary: `Version ${APP_VERSION}.` },
     jobs: failing.length
       ? { tone: "bad", label: `${failing.length} failing`, summary: `${failing.map((d) => d.label).join(", ")}.` }
       : { tone: "ok", label: "All OK", summary: "Every set-up job's last run worked." },

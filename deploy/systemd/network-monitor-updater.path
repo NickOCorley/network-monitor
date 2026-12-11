@@ -1,0 +1,9 @@
+[Unit]
+Description=Slice Network Monitor updater: watch for requests from the portal
+
+[Path]
+DirectoryNotEmpty=/opt/network-monitor/state/requests
+Unit=network-monitor-updater.service
+
+[Install]
+WantedBy=multi-user.target

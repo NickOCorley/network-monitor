@@ -1,12 +1,13 @@
 /**
  * Portal-edited settings: an in-memory copy of the settings table, shared by the portal and the
  * poller (same Node process), refreshed from the database at most every few seconds.
- * Secrets are encrypted with AES-256-GCM under a key derived from SESSION_SECRET.
+ * Secrets are encrypted with AES-256-GCM under a key derived from the session secret.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { settings } from "@/db/schema";
+import { secret as readSecret } from "./secrets";
 import { FIELD_BY_KEY, SECRET_KEYS } from "./settings-fields";
 
 type Store = { values: Map<string, string>; unreadable: Set<string>; loadedAt: number };
@@ -15,8 +16,8 @@ const g = globalThis as unknown as { __nmSettings?: Store };
 const REFRESH_MS = 5_000;
 
 function key(): Buffer {
-  const secret = process.env.SESSION_SECRET;
-  if (!secret || secret.length < 32) throw new Error("SESSION_SECRET must be set (32+ characters) to store passwords and keys");
+  const secret = readSecret("SESSION_SECRET");
+  if (!secret || secret.length < 32) throw new Error("The session secret must be set (32+ characters) to store passwords and keys");
   return createHash("sha256").update(`network-monitor/settings/v1:${secret}`).digest();
 }
 
@@ -48,15 +49,33 @@ export async function loadSettings(force = false): Promise<void> {
         try {
           values.set(r.key, decrypt(r.value));
         } catch {
-          unreadable.add(r.key); // SESSION_SECRET changed since it was saved: needs re-entering
+          unreadable.add(r.key); // the session secret changed since it was saved: needs re-entering
         }
       } else values.set(r.key, r.value);
     }
     g.__nmSettings = { values, unreadable, loadedAt: Date.now() };
+    applyTimeZone(values.get("TIME_ZONE"));
   } catch (err) {
     // Table not migrated yet, or the database is down: keep whatever we had.
     if (!g.__nmSettings) console.warn("[settings] could not load:", (err as Error).message);
   }
+}
+
+const tz = globalThis as unknown as { __nmServerTz?: string };
+
+/** The server's own time zone (the container's TZ, which the installer takes from the server). */
+export function serverTimeZone(): string {
+  tz.__nmServerTz ??= process.env.TZ?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  return tz.__nmServerTz;
+}
+
+/**
+ * Times shown in the portal, and the hour for automatic updates, use the time zone chosen on the
+ * Settings page, or the server's. Node picks up a change to process.env.TZ straight away.
+ */
+function applyTimeZone(chosen: string | undefined) {
+  const want = chosen?.trim() || serverTimeZone();
+  if (process.env.TZ !== want) process.env.TZ = want;
 }
 
 /** The portal's value for a setting, or undefined when the portal hasn't set it. */

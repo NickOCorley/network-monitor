@@ -12,6 +12,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except the login page, the health check and static files.
-  matcher: ["/((?!login|api/oz/health|_next/|icon.svg|favicon.ico).*)"],
+  // Everything except the login and first-run setup pages, the health check and the icons.
+  matcher: ["/((?!login|setup|api/oz/health|_next/|icon.svg|apple-icon.png|favicon.ico).*)"],
 };

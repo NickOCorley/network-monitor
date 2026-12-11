@@ -1,0 +1,11 @@
+[Unit]
+Description=Slice Network Monitor updater: look for new versions every 6 hours
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+RandomizedDelaySec=20min
+Unit=network-monitor-updater.service
+
+[Install]
+WantedBy=timers.target

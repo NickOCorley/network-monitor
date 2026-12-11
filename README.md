@@ -1,4 +1,4 @@
-# network-monitor
+# Slice Network Monitor
 
 Self-hosted network monitor for the LAN. It runs in Docker on an Ubuntu VM and serves a web
 portal on port 8080. Everything stays on your network: the database is a local Postgres
@@ -13,7 +13,7 @@ container, and nothing calls out to the internet.
 | **Active Directory** | Imports enabled computer accounts (servers by default) over LDAP(S), resolves them in DNS, and records OS and last logon. Servers you add to the domain show up on their own. Ones you delete or disable are flagged. Optional portal sign-in with domain accounts, limited to a group. |
 | **SNMP** | You add credential profiles (v1/v2c/v3). Discovery tries them on every device. Devices that answer get system info and uptime (reboots are logged), interfaces with in/out traffic charts, and for switches the MAC table, so each device shows the switch port it's plugged into. Router/firewall ARP tables fill in MACs across subnets. Good for the Sophos firewall and the managed switches. |
 | **UniFi** | Imports APs, switches and gateways (model, firmware, state, client count) from the controller. Clients are matched to known devices to fill in MACs, names and which AP or switch port they're on. |
-| **Identification** | Finds each device's MAC address (NetBIOS for Windows hosts and Hyper-V VMs on any subnet, the router's ARP table over SNMP, UniFi, or the VM's own ARP table with `compose.lan.yaml`), names the vendor from the IEEE registry (downloaded weekly, 54,000+ prefixes), and guesses the type from it: Hyper-V/VMware → VM, Synology/QNAP → storage, Brother/Ricoh → printer, Espressif/Hikvision → IoT, and so on. Randomized phone MACs are labeled as such. |
+| **Identification** | Finds each device's MAC address (NetBIOS for Windows hosts and Hyper-V VMs on any subnet, the router's ARP table over SNMP, UniFi, or the VM's own ARP table in LAN mode), names the vendor from the IEEE registry (downloaded weekly, 54,000+ prefixes), and guesses the type from it: Hyper-V/VMware → VM, Synology/QNAP → storage, Brother/Ricoh → printer, Espressif/Hikvision → IoT, and so on. Randomized phone MACs are labeled as such. |
 | **Inventory hygiene** | Every device shows which sources found it. There's a "not seen in 14+ days" filter, a one-click cleanup, and an optional `AUTO_REMOVE_DAYS`. |
 
 Hyper-V VMs are recognized by their MAC prefix (00:15:5D) and show as *Virtual machine*. A device
@@ -21,33 +21,37 @@ type you set by hand is never overwritten.
 
 ## Deploy on the Ubuntu VM
 
-1. Install Docker Engine and the compose plugin ([docs.docker.com/engine/install/ubuntu](https://docs.docker.com/engine/install/ubuntu/)).
-2. Get the code onto the VM, for example `git clone` this repo into `/opt/network-monitor`.
-3. Create the config:
-   ```bash
-   cd /opt/network-monitor
-   cp .env.example .env
-   # Generate secrets and paste them into .env:
-   openssl rand -base64 36   # POSTGRES_PASSWORD
-   openssl rand -base64 36   # SESSION_SECRET
-   nano .env                 # and set ADMIN_PASSWORD
-   ```
-4. Start it:
-   ```bash
-   docker compose up -d --build
-   docker compose logs -f web   # "[boot] database migrated" then "[poller] scheduler started"
-   ```
-5. Open `http://<vm-ip>:8080` and sign in as `admin` with your `ADMIN_PASSWORD`.
-6. Under **Settings**, set your DNS servers (your domain controllers), connect Active Directory and
+One command, from your PC in this repository (it installs over SSH, and works while the repository
+is private):
+
+```powershell
+.\deploy\deploy.ps1 you@server
+```
+
+or on the server itself, once releases can be downloaded without signing in:
+
+```bash
+curl -fsSL https://github.com/NickOCorley/network-monitor/releases/latest/download/install.sh | sudo bash
+```
+
+It installs Docker if needed, generates the server's own secrets, starts the newest release and sets
+up automatic updates. Then open the address it prints and create the admin account with the setup
+code it printed. Details, options and publishing a release: [deploy/README.md](deploy/README.md).
+
+After that:
+
+1. Under **Settings**, set your DNS servers (your domain controllers), connect Active Directory and
    UniFi (each has a *Save and test connection* button), and add SNMP profiles.
-7. Under **Subnets**, add your networks.
+2. Under **Subnets**, add your networks.
 
-`.env` only holds what the app needs to start: the database password, `SESSION_SECRET` and the
-local admin login. Everything else is edited in the portal and applies within a few seconds. Saved
-passwords and API keys are encrypted with a key derived from `SESSION_SECRET`. Keep that value
-stable, or you'll have to re-enter them.
+There's no `.env` to edit on the server. The database password and the session secret are generated
+by the installer as files only root can open (`/opt/network-monitor/secrets`). The port and network
+are changed with `sudo network-monitor config`, and everything else, time zone included, is edited in
+the portal and applies within a few seconds. Saved passwords and API keys are encrypted with a key
+derived from the session secret, so keep `secrets/` with your backups.
 
-To update: `git pull && docker compose up -d --build`. Database migrations run on start-up.
+Updates install themselves (Settings → Updates), with a database backup first and an automatic
+rollback if the new version doesn't start. See [deploy/README.md](deploy/README.md).
 
 ### Network requirements
 
@@ -69,13 +73,13 @@ from the VM's IP:
 Behind Docker's NAT the container can't see MAC addresses directly. Windows hosts still report
 theirs over NetBIOS, and SNMP on the router covers every subnet it routes. To also read the VM's own
 ARP table (Linux servers, printers, cameras and other gear on the same subnets as the VM), run the
-portal on the host network by adding this line to `.env`, then `docker compose up -d`:
+portal on the host network (or install with `--lan`):
 
 ```bash
-COMPOSE_FILE=compose.yaml:compose.lan.yaml
+sudo network-monitor config network lan
 ```
 
-The portal stays on port 8080 and Postgres is published on 127.0.0.1 only.
+The portal keeps its port, and Postgres is published on 127.0.0.1 only.
 
 On Windows servers, ping is blocked by default. The TCP fallback still sees them as up when 445 or
 3389 answers. To get real ping times, enable the *File and Printer Sharing (Echo Request - ICMPv4-In)*
@@ -84,7 +88,7 @@ firewall rule through Group Policy.
 ### Accounts to create
 
 - **AD:** a plain domain user (`svc-netmon`) is enough to read computer objects. For portal sign-in,
-  create a group (e.g. *Network Monitor Users*), tick *Let domain users sign in* under Settings → Active
+  create a group (e.g. *Slice Network Monitor Users*), tick *Let domain users sign in* under Settings → Active
   Directory, and enter the group's DN.
 - **UniFi:** create a local admin with the *View Only* role: a local account, not a UI.com cloud
   login, and without two-factor. Under Settings → UniFi, pick what runs the controller. For the
@@ -96,11 +100,9 @@ firewall rule through Group Policy.
 
 ### Backups
 
-All state is in the `pgdata` volume:
-
-```bash
-docker compose exec db pg_dump -U netmon netmon | gzip > netmon-$(date +%F).sql.gz
-```
+All state is in the `pgdata` volume. `sudo network-monitor backup` saves a dump to
+`/opt/network-monitor/backups` (one is also made before every update). Keep a copy of
+`/opt/network-monitor/secrets` with it: without the session secret, saved passwords can't be read.
 
 ## How it's built
 
@@ -108,7 +110,7 @@ docker compose exec db pg_dump -U netmon netmon | gzip > netmon-$(date +%F).sql.
   Overhead Zero Dockerfile (port 8080, non-root). UI is the Overhead Zero design system (`src/ui/`,
   copied verbatim; only `theme.ts` is editable), with inline styles only.
 - **Settings** are stored in the `settings` table, keyed by the matching environment variable name
-  (`src/lib/settings-fields.ts`). Lookup order: portal → `.env` → default (`src/lib/config.ts`). Secrets are
+  (`src/lib/settings-fields.ts`). Lookup order: portal → environment (development) → default (`src/lib/config.ts`). Secrets are
   AES-256-GCM encrypted (`src/lib/settings-store.ts`).
 - **Postgres 17 + Drizzle.** Schema in `src/db/schema.ts`, migrations in `drizzle/`, applied on
   boot by `src/instrumentation.ts`.
@@ -131,7 +133,7 @@ docker compose exec db pg_dump -U netmon netmon | gzip > netmon-$(date +%F).sql.
 ```bash
 npm install
 docker run -d --name netmon-dev-db -p 5432:5432 -e POSTGRES_PASSWORD=dev postgres:17-alpine
-# .env.local: DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres, SESSION_SECRET, ADMIN_PASSWORD
+# .env.local: DATABASE_URL=postgres://postgres:dev@localhost:5432/postgres and SESSION_SECRET (openssl rand -hex 32)
 npm run dev                             # http://localhost:8080
 npm run db:generate                     # after changing src/db/schema.ts
 npm run typecheck && npm run build

@@ -15,7 +15,7 @@ function detail(e: Event): string {
   return e.message;
 }
 
-/** Day heading for grouped lists, in the server's time zone (TZ). */
+/** Day heading for grouped lists, in the portal's time zone (Settings → Checks and history). */
 export function dayLabel(d: Date, now: number): string {
   const day = (t: number) => new Date(t).toDateString();
   if (day(d.getTime()) === day(now)) return "Today";

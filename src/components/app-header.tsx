@@ -4,7 +4,7 @@ import type { User } from "@/lib/auth";
 import { Container, ShowAbove, ShowBelow } from "@/ui/components";
 import { Button } from "./interactive";
 import { MobileNav } from "@/ui/mobile-nav";
-import { breakpoint, color, mix, s, space, z } from "@/ui/theme";
+import { bp, breakpoint, color, mix, s, space, z } from "@/ui/theme";
 import { Logo } from "./logo";
 import { NavLinks } from "./nav-links";
 import { ThemeSwitcher } from "./theme-switcher";
@@ -23,7 +23,9 @@ export const nav = [
 function Brand() {
   return (
     <Link href="/" style={{ color: color.ink, textDecoration: "none", display: "inline-flex", alignItems: "center", minHeight: 44 }}>
-      <Logo nameFrom={420} />
+      {/* "Slice Network Monitor" where it fits: phones from 540px until the full nav appears, and
+          wide screens. In between, and on small phones, just "Slice". */}
+      <Logo nameFrom={340} longNameWidth={`min(${bp.showAbove(540)}, max(${bp.showBelow(breakpoint.nav)}, ${bp.showAbove(1280)}))`} />
     </Link>
   );
 }

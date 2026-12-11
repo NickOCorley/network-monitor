@@ -16,7 +16,7 @@ const badgeTone: Record<StatusTone, "ok" | "bad" | "neutral" | "accent"> = { ok:
 
 export default async function SettingsOverview() {
   const statuses = await sectionStatuses();
-  const login = loginMethods();
+  const login = await loginMethods();
 
   return (
     <>
@@ -49,13 +49,13 @@ export default async function SettingsOverview() {
         </section>
       ))}
 
-      <Panel title="Set in the server's .env file">
+      <Panel title="This server">
         <div style={s.stack(space.md)}>
-          <p style={s.small}>These are needed before the portal can start, so they can&apos;t be changed here. Edit .env on the VM and run docker compose up -d.</p>
+          <p style={s.small}>The database and the background poller are set up by the installer, not here. To change the portal&apos;s port or network, run <code>sudo network-monitor config</code> on the server.</p>
           <Facts
             items={[
-              ["Sign-in", [login.local ? `Local admin (${process.env.ADMIN_USERNAME?.trim() || "admin"})` : null, login.ad ? `Domain accounts${config.ad.loginGroup ? " in the allowed group" : ""}` : null].filter(Boolean).join(" · ") || "None"],
-              ["Database", "Local Postgres container (POSTGRES_PASSWORD)"],
+              ["Sign-in", [login.local ? "Local admin account" : null, login.ad ? `Domain accounts${config.ad.loginGroup ? " in the allowed group" : ""}` : null].filter(Boolean).join(" · ") || "None"],
+              ["Database", "Local Postgres container"],
               ["Background poller", config.pollerEnabled ? "On" : "Off (POLLER_ENABLED=false)"],
             ]}
           />

@@ -1,8 +1,10 @@
-# Network monitor: the portal + poller (one container) and its own Postgres.
+# Slice Network Monitor: the portal + poller (one container) and its own Postgres.
 #
-#   cp .env.example .env      # then fill it in (at least POSTGRES_PASSWORD, SESSION_SECRET, ADMIN_PASSWORD)
+# Development / build-from-source. For a server, use deploy/install.sh (published image, updater).
+#
+#   cp .env.example .env      # then fill in POSTGRES_PASSWORD and SESSION_SECRET (openssl rand -hex 32)
 #   docker compose up -d --build
-#   open http://<vm-ip>:8080
+#   open http://<vm-ip>:8080/setup   # create the admin account (setup code: docker compose logs web | grep "setup code")
 #
 # Data lives in the "pgdata" volume and survives rebuilds and restarts.
 

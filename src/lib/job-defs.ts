@@ -1,7 +1,10 @@
 /** Background job names, labels and how often they run. Shared by the scheduler and the portal. */
 import { config } from "./config";
 
-export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "prune"] as const;
+/** Set by deploy/compose.yaml when the host updater is installed. */
+const updaterMounted = () => Boolean(process.env.NM_STATE_DIR);
+
+export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "updates", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -87,6 +90,14 @@ export const jobDefs: Record<JobName, JobDef> = {
     description: "Logs in over SSH to devices with backups turned on and saves their configuration when it changed.",
     intervalMs: () => 24 * 60 * 60_000,
     enabled: () => true,
+  },
+  updates: {
+    name: "updates",
+    label: "Updates",
+    description: "Looks for new versions reported by the updater on the server, and installs them at the chosen hour if automatic updates are on.",
+    intervalMs: () => 5 * 60_000,
+    enabled: updaterMounted,
+    disabledReason: "Needs the updater on the server, which deploy/install.sh sets up.",
   },
   prune: {
     name: "prune",

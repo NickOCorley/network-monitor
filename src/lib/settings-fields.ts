@@ -4,7 +4,7 @@
  */
 
 export type SettingType = "text" | "number" | "bool" | "secret" | "choice";
-export type SettingSection = "network" | "monitoring" | "ad" | "unifi";
+export type SettingSection = "network" | "monitoring" | "ad" | "unifi" | "updates";
 
 export type SettingField = {
   key: string;
@@ -33,11 +33,15 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
   },
   monitoring: {
     title: "Checks and history",
-    intro: "How often devices are checked and how long history is kept.",
+    intro: "How often devices are checked, how long history is kept, and the time zone for times shown in the portal.",
   },
   ad: {
     title: "Active Directory",
     intro: "Imports computer accounts and, optionally, lets domain users sign in. A plain read-only domain account is enough to bind.",
+  },
+  updates: {
+    title: "Automatic updates",
+    intro: "New versions are installed by the updater on the server. It backs up the database first, and puts the previous version back if the new one doesn't start.",
   },
   unifi: {
     title: "UniFi",
@@ -46,6 +50,10 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
 };
 
 export const SETTING_FIELDS: SettingField[] = [
+  // Updates
+  { key: "UPDATE_AUTO", section: "updates", label: "Install new versions automatically", type: "bool", default: "true" },
+  { key: "UPDATE_HOUR", section: "updates", label: "Install at (hour, 0–23)", type: "number", default: "3", min: 0, max: 23, hint: "In the portal's time zone (Checks and history). Automatic installs wait for this hour, so the restart doesn't interrupt the working day." },
+
   // Network
   { key: "DNS_SERVERS", section: "network", label: "DNS servers", type: "text", default: "", placeholder: "10.0.0.10, 10.0.0.11", hint: "Your domain controllers, comma separated. Empty = the container's resolver.", wide: true },
   { key: "TCP_PROBE_PORTS", section: "network", label: "TCP fallback ports", type: "text", default: "445,3389,22,443,80", hint: "Tried when a host ignores ping. A refused connection still counts as up. Empty = ping only.", wide: true },
@@ -54,6 +62,7 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "OUI_AUTO_UPDATE", section: "network", label: "Download the IEEE vendor list weekly (needs internet access to standards-oui.ieee.org)", type: "bool", default: "true" },
 
   // Monitoring
+  { key: "TIME_ZONE", section: "monitoring", label: "Time zone", type: "text", default: "", placeholder: "America/New_York", hint: "For times shown in the portal and the hour automatic updates run. Empty = the server's time zone. Names like America/Chicago, Europe/London or UTC.", wide: true },
   { key: "PING_INTERVAL_SEC", section: "monitoring", label: "Check every (seconds)", type: "number", default: "60", min: 15, max: 3600 },
   { key: "DOWN_AFTER_FAILS", section: "monitoring", label: "Down after missed checks", type: "number", default: "2", min: 1, max: 20 },
   { key: "SNMP_INTERVAL_MIN", section: "monitoring", label: "SNMP poll every (minutes)", type: "number", default: "5", min: 1, max: 1440 },
@@ -72,7 +81,7 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "AD_VERIFY_TLS", section: "ad", label: "Verify the DC's TLS certificate (only if the VM trusts your internal CA)", type: "bool", default: "false" },
   { key: "AD_LOGIN", section: "ad", label: "Let domain users sign in to the portal", type: "bool", default: "false" },
   { key: "AD_DOMAIN", section: "ad", label: "Sign-in domain", type: "text", default: "", placeholder: "corp.example.com", hint: "“jdoe” signs in as jdoe@this-domain." },
-  { key: "AD_LOGIN_GROUP", section: "ad", label: "Allowed group (DN)", type: "text", default: "", placeholder: "CN=Network Monitor Users,OU=Groups,DC=corp,DC=example,DC=com", hint: "Nested membership counts. Empty = any enabled domain user.", wide: true },
+  { key: "AD_LOGIN_GROUP", section: "ad", label: "Allowed group (DN)", type: "text", default: "", placeholder: "CN=Slice Network Monitor Users,OU=Groups,DC=corp,DC=example,DC=com", hint: "Nested membership counts. Empty = any enabled domain user.", wide: true },
 
   // UniFi
   {

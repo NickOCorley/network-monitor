@@ -217,6 +217,22 @@ export const jobs = pgTable("jobs", {
  * (DNS_SERVERS, AD_URL…). A row here wins over the environment. Secrets are stored encrypted
  * (see src/lib/settings-store.ts).
  */
+/**
+ * Local sign-in accounts (the admin created on the first-run setup page). Passwords are scrypt
+ * hashes. Bumping sessionEpoch signs out every session of that account (after a password change).
+ */
+export const localUsers = pgTable("local_users", {
+  id: serial().primaryKey(),
+  username: text().notNull().unique(),
+  passwordHash: text().notNull(),
+  sessionEpoch: integer().notNull().default(0),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+  passwordChangedAt: timestamp(tz).notNull().defaultNow(),
+  lastLoginAt: timestamp(tz),
+});
+
+export type LocalUser = typeof localUsers.$inferSelect;
+
 export const settings = pgTable("settings", {
   key: text().primaryKey(),
   value: text().notNull(),

@@ -4,8 +4,11 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
-import { endSession, requireUser } from "@/lib/auth";
+import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, localUsers, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
+import { endSession, forgetEpoch, requireUser, startSession } from "@/lib/auth";
+import { hashPassword, passwordProblem, verifyPassword } from "@/lib/passwords";
+import { readStatus, requestCheck, requestInstall } from "@/lib/updates";
+import { APP_VERSION, compareVersions } from "@/lib/version";
 import { JOB_NAMES, type JobName } from "@/lib/job-defs";
 import { SCAN_INTERVALS } from "@/lib/format";
 import { config } from "@/lib/config";
@@ -280,6 +283,13 @@ function validateSetting(key: string, value: string): string | null {
     case "AD_LOGIN_GROUP":
       if (!/(^|,)\s*(DC|OU|CN)=/i.test(value)) return "Enter a distinguished name, like DC=corp,DC=example,DC=com.";
       break;
+    case "TIME_ZONE":
+      try {
+        new Intl.DateTimeFormat("en-US", { timeZone: value });
+      } catch {
+        return "Not a time zone name. Use one like America/New_York, Europe/London or UTC.";
+      }
+      break;
     case "AD_COMPUTER_FILTER":
       if (!value.startsWith("(") || !value.endsWith(")")) return "LDAP filters are wrapped in parentheses, like (operatingSystem=*Server*).";
       break;
@@ -467,4 +477,60 @@ export async function addRecommendedInternetTargets(): Promise<FormState> {
 export async function checkInternetNow() {
   await requireUser();
   await requestJob("internet");
+}
+
+/* ------------------------------ Admin account ------------------------------ */
+
+export async function changeAdminPassword(_: FormState, fd: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const current = String(fd.get("current") ?? "");
+  const next = String(fd.get("password") ?? "");
+  const confirm = String(fd.get("confirm") ?? "");
+  const admin = (await db().select().from(localUsers).orderBy(localUsers.id).limit(1))[0];
+  if (!admin) return { error: "There's no local admin account yet." };
+
+  const fieldErrors: Record<string, string> = {};
+  if (!(await verifyPassword(current, admin.passwordHash))) {
+    await new Promise((r) => setTimeout(r, 1000));
+    fieldErrors.current = "That isn't the current password.";
+  }
+  const problem = passwordProblem(next, admin.username);
+  if (problem) fieldErrors.password = problem;
+  else if (next !== confirm) fieldErrors.confirm = "The two passwords don't match.";
+  else if (next === current) fieldErrors.password = "Pick a password you haven't used here before.";
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields.", fieldErrors };
+
+  await db()
+    .update(localUsers)
+    .set({ passwordHash: await hashPassword(next), sessionEpoch: sql`${localUsers.sessionEpoch} + 1`, passwordChangedAt: new Date() })
+    .where(eq(localUsers.id, admin.id));
+  forgetEpoch(admin.username);
+  await logEvent({ label: admin.username, type: "access", message: `Admin password changed by ${user.username}. Other sessions of "${admin.username}" were signed out.` });
+  // Keep the person who changed it signed in (their old session is now invalid).
+  if (user.via === "local" && user.username === admin.username) await startSession(user);
+  revalidatePath("/settings/account");
+  return { ok: "Password changed. Every other session of the admin account was signed out." };
+}
+
+/* -------------------------------- Updates -------------------------------- */
+
+export async function checkForUpdates(): Promise<FormState> {
+  await requireUser();
+  try {
+    await requestCheck();
+    return { ok: "Checking for new versions. This takes a few seconds." };
+  } catch (err) {
+    return { error: (err as Error).message };
+  }
+}
+
+export async function installUpdate(version: string): Promise<FormState> {
+  const user = await requireUser();
+  const status = await readStatus();
+  if (!status?.latest || status.latest !== version) return { error: "That version isn't the newest one the updater found. Check again first." };
+  if (compareVersions(version, APP_VERSION) <= 0) return { error: `${APP_VERSION} is already installed.` };
+  await requestInstall(version, user.username);
+  await logEvent({ label: "Updates", type: "changed", message: `Update to ${version} started by ${user.username}` });
+  revalidatePath("/settings/updates");
+  return { ok: `Installing ${version}. The portal restarts in a minute or two; this page reloads when it's back.` };
 }

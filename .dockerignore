@@ -3,3 +3,7 @@ node_modules
 .git
 .env*
 !.env.example
+
+# Not part of the image
+deploy
+.github

@@ -1,7 +1,7 @@
 /**
  * Runtime settings. Each one is looked up in this order: the value saved on the portal's Settings
  * page (src/lib/settings-store.ts), then the environment variable of the same name, then the default.
- * Only bootstrap values (database, SESSION_SECRET, local admin) are environment-only.
+ * Only bootstrap values (the database and the session secret) come from outside the portal.
  */
 import { portalValue } from "./settings-store";
 
@@ -41,6 +41,14 @@ export const config = {
   },
   get downAfterFails() {
     return Math.max(1, num("DOWN_AFTER_FAILS", 2));
+  },
+  updates: {
+    get auto() {
+      return bool("UPDATE_AUTO", true);
+    },
+    get hour() {
+      return Math.min(23, Math.max(0, Math.round(num("UPDATE_HOUR", 3))));
+    },
   },
   get retentionDays() {
     return Math.max(1, num("RETENTION_DAYS", 14));

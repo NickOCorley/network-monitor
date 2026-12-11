@@ -1,6 +1,7 @@
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 
+import { secret } from "@/lib/secrets";
 import * as schema from "./schema";
 
 export type Database = PostgresJsDatabase<typeof schema>;
@@ -37,10 +38,26 @@ export function safeDatabaseUrl(url: string): string {
   return `${url.slice(0, start + 3)}${parts.map(encode).join(":")}@${rest.slice(at + 1)}`;
 }
 
+/**
+ * On a server install DATABASE_URL has no password in it: the password is a secret file (see
+ * src/lib/secrets.ts). A URL that carries its own password (development, an external database) keeps it.
+ */
+function hasPassword(url: string): boolean {
+  try {
+    return new URL(url).password !== "";
+  } catch {
+    return true;
+  }
+}
+
 export function getSql(): postgres.Sql {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set");
-  globalForDb.sql ??= postgres(safeDatabaseUrl(url), { max: 10, onnotice: () => {} });
+  if (!globalForDb.sql) {
+    const safe = safeDatabaseUrl(url);
+    const password = hasPassword(safe) ? undefined : secret("POSTGRES_PASSWORD");
+    globalForDb.sql = postgres(safe, { max: 10, onnotice: () => {}, ...(password ? { password } : {}) });
+  }
   return globalForDb.sql;
 }
 

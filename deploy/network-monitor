@@ -1,0 +1,538 @@
+#!/usr/bin/env bash
+# network-monitor: manage Slice Network Monitor on this server: status, settings, updates, backups,
+# setup code. Installed to /opt/network-monitor/bin by install.sh and linked as
+# /usr/local/bin/network-monitor.
+#
+# Nothing here is edited by hand. This server's settings (port, network, image, version) are in
+# install.json, changed with `network-monitor config`; the secrets are files in secrets/ that
+# install.sh generated; compose.yaml is written from install.json by this script.
+#
+# It is also the updater. systemd runs `network-monitor run` (as root) when the portal drops a request
+# in /opt/network-monitor/state/requests, and every 6 hours to look for new versions. The portal can
+# only ask; this script decides. It installs only versions published for its own image that are
+# newer than the running one, backs up the database first, and puts the old version back if the
+# new one doesn't become healthy.
+
+set -euo pipefail
+umask 027
+
+UPDATER_VERSION=1
+NM_DIR="${NM_DIR:-/opt/network-monitor}"
+CONFIG="$NM_DIR/install.json"
+COMPOSE_FILE_PATH="$NM_DIR/compose.yaml"
+SECRETS="$NM_DIR/secrets"
+STATE="$NM_DIR/state"
+REQUESTS="$STATE/requests"
+BACKUPS="$NM_DIR/backups"
+REGISTRY_ENV="$SECRETS/registry"
+DEFAULT_IMAGE="ghcr.io/nickocorley/network-monitor"
+KEEP_BACKUPS=10
+HEALTH_TIMEOUT=300
+SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+say() { printf '%s\n' "$*"; }
+log() { printf '[updater] %s\n' "$*" >&2; }
+die() { printf 'network-monitor: %s\n' "$*" >&2; exit 1; }
+need_root() { [ "$(id -u)" -eq 0 ] || die "run this with sudo"; }
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+# ---------------------------------------------------------------------- install.json
+
+# cfg <key> [default]: a value from install.json.
+cfg() {
+  local v
+  v=$(jq -r --arg k "$1" '.[$k] // empty | tostring' "$CONFIG" 2>/dev/null || true)
+  printf '%s' "${v:-${2:-}}"
+}
+
+# cfg_set <key> <json value>: changes install.json (by rename, like everything else here).
+cfg_set() {
+  local tmp
+  tmp=$(mktemp "$NM_DIR/.tmp.XXXXXX")
+  jq --arg k "$1" --argjson v "$2" '.[$k] = $v' "$CONFIG" >"$tmp" || { rm -f -- "$tmp"; die "couldn't update $CONFIG"; }
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$CONFIG"
+}
+
+compose() { (cd "$NM_DIR" && docker compose "$@"); }
+
+image() {
+  local i
+  i=$(cfg image "$DEFAULT_IMAGE")
+  [[ "$i" =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._/-]+$ ]] || die "the image in $CONFIG must be a ghcr.io image (got '$i')"
+  printf '%s' "$i"
+}
+
+version() { cfg version; }
+
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
+
+# The server's own time zone, passed to the portal (where Settings can choose another).
+host_tz() {
+  local tz
+  tz=$(timedatectl show -p Timezone --value 2>/dev/null || true)
+  [ -n "$tz" ] || tz=$(cat /etc/timezone 2>/dev/null || true)
+  [ -n "$tz" ] || tz=$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)
+  [[ "$tz" =~ ^[A-Za-z0-9_+/-]+$ ]] || tz=UTC
+  printf '%s' "$tz"
+}
+
+# Writes compose.yaml from install.json. The secrets never appear in it: Docker mounts the files in
+# secrets/ at /run/secrets, so they aren't in the containers' environment either.
+write_compose() {
+  local img ver port lan dbport tz tmp web_net db_ports listen db_host db_url_port
+  img=$(image)
+  ver=$(version)
+  port=$(cfg port 8080)
+  lan=$(cfg lan false)
+  dbport=$(cfg dbPort 5432)
+  tz=$(host_tz)
+  [[ "$ver" =~ $SEMVER ]] || die "$CONFIG has no valid version"
+  valid_port "$port" || die "$CONFIG has an invalid port '$port'"
+  valid_port "$dbport" || die "$CONFIG has an invalid dbPort '$dbport'"
+  if [ "$lan" = true ]; then
+    # The server's own network: the portal can read the server's ARP table (MAC addresses and
+    # vendors of hosts on its subnets). Postgres is then published on 127.0.0.1 only.
+    listen=$port
+    db_host=127.0.0.1
+    db_url_port=$dbport
+    web_net="    network_mode: host"
+    db_ports=$(printf '    ports:\n      - "127.0.0.1:%s:5432"' "$dbport")
+  else
+    listen=8080
+    db_host=db
+    db_url_port=5432
+    web_net=$(printf '    ports:\n      - "%s:8080"' "$port")
+    db_ports="    # Not published: only the portal talks to it."
+  fi
+  tmp=$(mktemp "$NM_DIR/.tmp.XXXXXX")
+  cat >"$tmp" <<YAML
+# Written by network-monitor from install.json. Don't edit it: it's rewritten on every update.
+# Change the port or network with: sudo network-monitor config
+#
+# The database lives in the "pgdata" volume and survives updates and restarts.
+
+name: network-monitor
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: netmon
+      POSTGRES_DB: netmon
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "netmon", "-d", "netmon"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+$db_ports
+
+  web:
+    image: $img:$ver
+$web_net
+    environment:
+      # No password here: the app reads it from /run/secrets/postgres_password.
+      DATABASE_URL: postgres://netmon@$db_host:$db_url_port/netmon
+      PORT: "$listen"
+      APP_VERSION: "$ver"
+      TZ: "$tz"
+      # Shared with the updater. The app can write only to requests/ and app/ in it.
+      NM_STATE_DIR: /app/state
+    secrets:
+      - postgres_password
+      - session_secret
+    volumes:
+      - ./state:/app/state
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:$listen/api/oz/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password
+  session_secret:
+    file: ./secrets/session_secret
+
+volumes:
+  pgdata:
+YAML
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$COMPOSE_FILE_PATH"
+}
+
+# Writes stdin to $STATE/<name> by rename, so a file (or link) put there by someone else is replaced,
+# never written through.
+write_state() {
+  local tmp
+  tmp=$(mktemp "$NM_DIR/.tmp.XXXXXX")
+  cat >"$tmp"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$STATE/$1"
+}
+
+# --------------------------------------------------------------------------- registry
+
+registry_token() {
+  local repo url
+  repo=${1#ghcr.io/}
+  url="https://ghcr.io/token?scope=repository:${repo}:pull&service=ghcr.io"
+  if [ -f "$REGISTRY_ENV" ]; then
+    local user token
+    user=$(grep -m1 '^REGISTRY_USER=' "$REGISTRY_ENV" | cut -d= -f2-)
+    token=$(grep -m1 '^REGISTRY_TOKEN=' "$REGISTRY_ENV" | cut -d= -f2-)
+    # Credentials go to curl on a pipe, not the command line (where other users could see them).
+    printf 'user = "%s:%s"\n' "$user" "$token" | curl -fsS --max-time 20 -K - "$url"
+  else
+    curl -fsS --max-time 20 "$url"
+  fi | jq -r '.token // empty'
+}
+
+# Newest x.y.z tag of the image, or nothing (and a non-zero status) when the registry can't be read.
+latest_version() {
+  local img repo token
+  img=$(image)
+  repo=${img#ghcr.io/}
+  token=$(registry_token "$img") || return 1
+  [ -n "$token" ] || return 1
+  printf 'Authorization: Bearer %s\n' "$token" |
+    curl -fsS --max-time 20 -H @- "https://ghcr.io/v2/${repo}/tags/list?n=1000" |
+    jq -r '.tags[]?' | { grep -E "$SEMVER" || true; } | sort -V | tail -n1
+}
+
+# True when $1 is a newer version than $2.
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" = "$1" ]; }
+
+# ------------------------------------------------------------------------------ check
+
+do_check() {
+  local current latest err="" previous
+  current=$(version)
+  if ! latest=$(latest_version) || [ -z "$latest" ]; then
+    err="Couldn't read the published versions from the registry."
+    previous=$(jq -r '.latest // empty' "$STATE/status.json" 2>/dev/null || true)
+    latest=$previous
+  fi
+  jq -n --arg current "$current" --arg latest "$latest" --arg image "$(image)" --arg updater "$UPDATER_VERSION" --arg at "$(now)" --arg err "$err" \
+    '{current: $current, latest: (if $latest == "" then null else $latest end), checkedAt: $at, image: $image, updater: $updater, error: (if $err == "" then null else $err end)}' |
+    write_state status.json
+  if [ -n "$err" ]; then log "$err"; else log "installed $current, newest published $latest"; fi
+}
+
+status_age_minutes() {
+  local at
+  at=$(jq -r '.checkedAt // empty' "$STATE/status.json" 2>/dev/null || true)
+  [ -n "$at" ] || { echo 99999; return; }
+  echo $(( ($(date +%s) - $(date -d "$at" +%s)) / 60 ))
+}
+
+# ----------------------------------------------------------------------------- backup
+
+# Dumps the database to $BACKUPS and prints the file name. Keeps the newest $KEEP_BACKUPS dumps.
+do_backup() {
+  local label=$1 file
+  mkdir -p "$BACKUPS"
+  chmod 0700 "$BACKUPS"
+  file="$BACKUPS/$(date +%Y%m%d-%H%M%S)-${label}.dump"
+  if ! compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$file.part"; then
+    rm -f -- "$file.part"
+    return 1
+  fi
+  mv -f -- "$file.part" "$file"
+  chmod 0600 "$file"
+  find "$BACKUPS" -maxdepth 1 -name '*.dump' -type f -printf '%T@ %p\n' | sort -rn | tail -n +$((KEEP_BACKUPS + 1)) | cut -d' ' -f2- |
+    while IFS= read -r old; do rm -f -- "$old"; done
+  printf '%s' "$file"
+}
+
+# ---------------------------------------------------------------------------- install
+
+wait_healthy() {
+  local deadline=$((SECONDS + $1)) cid st
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    cid=$(compose ps -q web 2>/dev/null || true)
+    if [ -n "$cid" ]; then
+      st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}} {{.RestartCount}} {{.State.Status}}' "$cid" 2>/dev/null || true)
+      case "$st" in
+        healthy\ *) return 0 ;;
+        unhealthy\ *) return 1 ;;
+      esac
+      # Crashing on start: no need to wait for the health check to give up.
+      [ "$(echo "$st" | cut -d' ' -f2)" -ge 3 ] 2>/dev/null && return 1
+      [ "$(echo "$st" | cut -d' ' -f3)" = exited ] && [ "$(echo "$st" | cut -d' ' -f2)" -ge 1 ] 2>/dev/null && return 1
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+result() { # ok from to message [backup]
+  local json
+  json=$(jq -cn --argjson ok "$1" --arg from "$2" --arg to "$3" --arg msg "$4" --arg backup "${5:-}" --arg at "$(now)" \
+    '{ok: $ok, from: $from, to: $to, at: $at, message: $msg, backup: (if $backup == "" then null else $backup end)}')
+  printf '%s\n' "$json" | jq . | write_state last-result.json
+  # The newest 50 results, one per line, so the portal can log each one even if several happen
+  # while it's restarting.
+  { tail -n 49 "$STATE/results.jsonl" 2>/dev/null || true; printf '%s\n' "$json"; } | write_state results.jsonl
+  log "$4"
+}
+
+install_version() {
+  local rc=0
+  _install_version "$@" || rc=$?
+  rm -f -- "$STATE/installing.json"
+  return "$rc"
+}
+
+_install_version() {
+  local target=$1 by=${2:-the command line} current img backup
+  current=$(version)
+  img=$(image)
+  if ! [[ "$target" =~ $SEMVER ]]; then
+    log "ignored an install request for '$target': not a version number"
+    return 1
+  fi
+  if ! newer "$target" "$current" && [ "${FORCE:-0}" != 1 ]; then
+    log "skipped $target: $current is already installed and isn't older"
+    return 0
+  fi
+
+  log "installing $target (was $current), requested by $by"
+  jq -n --arg to "$target" --arg from "$current" --arg at "$(now)" '{to: $to, from: $from, startedAt: $at}' | write_state installing.json
+
+  # A copy already on this server (pulled earlier) is fine when the registry can't be reached.
+  if ! docker pull -q "$img:$target" >/dev/null && ! docker image inspect "$img:$target" >/dev/null 2>&1; then
+    result false "$current" "$target" "Couldn't download $target. Nothing was changed."
+    return 1
+  fi
+  if ! backup=$(do_backup "before-$target"); then
+    result false "$current" "$target" "The database backup failed, so nothing was changed."
+    return 1
+  fi
+
+  cfg_set version "\"$target\""
+  write_compose
+  compose up -d --remove-orphans >/dev/null 2>&1 || true
+  if wait_healthy "$HEALTH_TIMEOUT"; then
+    result true "$current" "$target" "Version $target is running." "$backup"
+    docker image prune -f >/dev/null 2>&1 || true
+  else
+    log "$target didn't become healthy; putting $current back"
+    compose logs --no-color --tail 40 web >&2 || true
+    cfg_set version "\"$current\""
+    write_compose
+    compose up -d --remove-orphans >/dev/null 2>&1 || true
+    if wait_healthy "$HEALTH_TIMEOUT"; then
+      result false "$current" "$target" "$target didn't start, so $current was put back. If anything looks wrong, restore the backup taken before the update." "$backup"
+    else
+      result false "$current" "$target" "$target didn't start, and $current doesn't either now (the update may have changed the database). Restore the backup taken before the update: sudo network-monitor restore $backup" "$backup"
+    fi
+  fi
+  do_check
+}
+
+# ------------------------------------------------------------------------- requests
+
+process_requests() {
+  local f action version by checked=0
+  shopt -s nullglob
+  for f in "$REQUESTS"/*.json; do
+    # Only plain small files; anything else is removed unread.
+    if [ -L "$f" ] || [ ! -f "$f" ] || [ "$(stat -c %s "$f")" -gt 4096 ]; then
+      rm -f -- "$f"
+      continue
+    fi
+    # The portal writes in one go; give a file that new a moment to be complete.
+    [ $(( $(date +%s) - $(stat -c %Y "$f") )) -ge 2 ] || sleep 2
+    action=$(jq -r '.action // empty' "$f" 2>/dev/null || true)
+    version=$(jq -r '.version // empty' "$f" 2>/dev/null || true)
+    by=$(jq -r '.by // "the portal"' "$f" 2>/dev/null | tr -cd 'A-Za-z0-9 ._@-' | head -c 64 || true)
+    rm -f -- "$f"
+    case "$action" in
+      check) do_check; checked=1 ;;
+      install) install_version "$version" "${by:-the portal}" || true; checked=1 ;;
+      *) log "ignored a request with an unknown action" ;;
+    esac
+  done
+  # Leftovers that aren't requests (or were never finished).
+  find "$REQUESTS" -mindepth 1 -maxdepth 1 ! -name '*.json' -mmin +1 -exec rm -rf -- {} + 2>/dev/null || true
+  [ "$checked" = 1 ] || [ "$(status_age_minutes)" -lt 60 ] || do_check
+}
+
+lock() {
+  exec 9>"$NM_DIR/.lock"
+  if ! flock -n 9; then
+    [ "${1:-}" = wait ] || { log "another update run is in progress"; exit 0; }
+    say "Waiting for another update run to finish…"
+    flock 9
+  fi
+}
+
+# --------------------------------------------------------------------------- commands
+
+cmd_status() {
+  local current latest at
+  current=$(version)
+  latest=$(jq -r '.latest // "unknown"' "$STATE/status.json" 2>/dev/null || echo unknown)
+  at=$(jq -r '.checkedAt // "never"' "$STATE/status.json" 2>/dev/null || echo never)
+  say "Installed:       $current"
+  say "Newest:          $latest (checked $at)"
+  say "Image:           $(image)"
+  say "Address:         $(address)$([ "$(cfg lan false)" = true ] && echo " (server's own network)")"
+  if [ -f "$STATE/last-result.json" ]; then say "Last update:     $(jq -r '"\(.at): \(.message)"' "$STATE/last-result.json")"; fi
+  say "Updater:         v$UPDATER_VERSION, $(systemctl is-active network-monitor-updater.path 2>/dev/null || echo unknown) (requests), next check $(systemctl show -p NextElapseUSecRealtime --value network-monitor-updater.timer 2>/dev/null || echo unknown)"
+  say ""
+  compose ps
+}
+
+cmd_setup_code() {
+  if [ -s "$STATE/app/setup-code" ]; then
+    say "Setup code: $(cat "$STATE/app/setup-code")"
+    say "Open $(address)/setup and enter it."
+  else
+    say "No setup code: the admin account already exists (or the portal hasn't started yet)."
+  fi
+}
+
+address() { printf 'http://%s:%s' "$(hostname -I 2>/dev/null | awk '{print $1}')" "$(cfg port 8080)"; }
+
+cmd_config_show() {
+  say "Port:             $(cfg port 8080)"
+  if [ "$(cfg lan false)" = true ]; then
+    say "Network:          lan (the server's own network)"
+    say "Database port:    $(cfg dbPort 5432) (127.0.0.1 only)"
+  else
+    say "Network:          docker (the default)"
+  fi
+  say "Image:            $(image)"
+  say "Version:          $(version)"
+  say "Server time zone: $(host_tz) (the portal can use another: Settings > Checks and history)"
+  say ""
+  say "Change with: sudo network-monitor config port <number>"
+  say "             sudo network-monitor config network lan|docker"
+}
+
+# Applies a change to install.json, restarts, and goes back to the old settings if the portal
+# doesn't come up with the new ones.
+cmd_config() {
+  local key=${1:-} value=${2:-} json old tmp
+  case "$key" in
+    "") cmd_config_show; return ;;
+    port)
+      valid_port "$value" || die "usage: network-monitor config port <1-65535>"
+      json=$value ;;
+    db-port)
+      valid_port "$value" || die "usage: network-monitor config db-port <1-65535>"
+      key=dbPort json=$value ;;
+    network)
+      case "$value" in
+        lan | host) json=true ;;
+        docker | bridge) json=false ;;
+        *) die "usage: network-monitor config network lan|docker" ;;
+      esac
+      key=lan ;;
+    *) die "unknown setting '$key' (port, network or db-port)" ;;
+  esac
+  need_root
+  lock wait
+  old=$(cat "$CONFIG")
+  cfg_set "$key" "$json"
+  write_compose
+  say "Restarting with the new setting…"
+  if out=$(compose up -d --remove-orphans 2>&1) && wait_healthy 180; then
+    say "Done. The portal is at $(address)"
+  else
+    printf '%s\n' "$out" | grep -iE 'error|failed' >&2 || compose logs --no-color --tail 20 web >&2 || true
+    say "The portal didn't start with that setting; putting the old one back." >&2
+    tmp=$(mktemp "$NM_DIR/.tmp.XXXXXX")
+    printf '%s\n' "$old" >"$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$CONFIG"
+    write_compose
+    compose up -d --remove-orphans >/dev/null 2>&1 || true
+    if wait_healthy 180; then
+      die "nothing was changed; the portal is still at $(address)"
+    fi
+    die "the old setting didn't come back up either. See: sudo network-monitor logs"
+  fi
+}
+
+cmd_restore() {
+  local file=${1:-}
+  [ -f "$file" ] || die "usage: network-monitor restore $BACKUPS/<file>.dump"
+  say "This replaces everything in the database with the backup $file."
+  say "Anything recorded since that backup is lost."
+  read -r -p "Type restore to continue: " answer
+  [ "$answer" = restore ] || die "cancelled"
+  compose stop web
+  compose exec -T db sh -c 'pg_restore --clean --if-exists --no-owner -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <"$file"
+  compose up -d
+  say "Restored. The portal is starting."
+}
+
+usage() {
+  cat <<'EOF'
+Usage: network-monitor <command>
+
+  status            Installed and newest versions, and the containers
+  update [x.y.z]    Install the newest version now (or the one given)
+  check             Look for new versions
+  setup-code        Show the one-time code for the first-run setup page
+  backup            Back up the database now (to /opt/network-monitor/backups)
+  restore <file>    Replace the database with a backup
+  config            Show this server's settings
+  config port <n>   Serve the portal on another port
+  config network lan|docker
+                    Use the server's own network (lan: MAC addresses and vendors of hosts on its
+                    subnets) or Docker's (the default)
+  restart           Restart the portal
+  logs              Follow the portal's log
+  run               Process requests from the portal (systemd runs this)
+EOF
+}
+
+case "${1:-help}" in
+  status) cmd_status ;;
+  check) need_root; lock wait; do_check; cmd_status ;;
+  update | upgrade)
+    need_root
+    lock wait
+    target=${2:-}
+    if [ -z "$target" ]; then
+      target=$(latest_version) || die "couldn't read the published versions from the registry"
+      [ -n "$target" ] || die "no versions are published yet"
+    fi
+    if ! newer "$target" "$(version)"; then
+      [ -n "${2:-}" ] || { say "Already up to date ($(version))."; exit 0; }
+      FORCE=1
+    fi
+    install_version "$target" "$(logname 2>/dev/null || echo root) (command line)" || true
+    jq -r '.message' "$STATE/last-result.json"
+    ;;
+  run) need_root; lock; process_requests ;;
+  setup-code) need_root; cmd_setup_code ;;
+  backup) need_root; f=$(do_backup manual) && say "Saved $f" ;;
+  restore) need_root; lock wait; cmd_restore "${2:-}" ;;
+  config) cmd_config "${2:-}" "${3:-}" ;;
+  write-compose) need_root; write_compose ;;
+  restart) need_root; write_compose; compose up -d ;;
+  logs) need_root; compose logs -f --tail 200 web ;;
+  version) say "network-monitor updater v$UPDATER_VERSION" ;;
+  help | -h | --help) usage ;;
+  *) usage; exit 1 ;;
+esac

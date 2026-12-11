@@ -5,7 +5,7 @@ import { color, colorScheme, dark, font, gradient, light } from "@/ui/theme";
 import { ToastProvider } from "@/ui/toast";
 
 export const metadata: Metadata = {
-  title: { default: "Network Monitor", template: "%s · Network Monitor" },
+  title: { default: "Slice Network Monitor", template: "%s · Slice Network Monitor" },
   description: "Devices, subnets and uptime on the local network.",
   robots: { index: false, follow: false },
 };

@@ -1,6 +1,6 @@
 /** The Settings sections, in sidebar order. Pure data: imported by the client sidebar too. */
 
-export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "network" | "monitoring" | "jobs";
+export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "network" | "monitoring" | "jobs" | "account" | "updates";
 
 export type NavEntry = { key: SectionKey; href: string; label: string; blurb: string };
 
@@ -23,6 +23,13 @@ export const SETTINGS_NAV: { group: string; items: NavEntry[] }[] = [
       { key: "network", href: "/settings/network", label: "Network and DNS", blurb: "DNS servers for names, and fallback ports for hosts that drop ping." },
       { key: "monitoring", href: "/settings/monitoring", label: "Checks and history", blurb: "How often devices are checked, when they count as down, and how long history is kept." },
       { key: "jobs", href: "/settings/jobs", label: "Background jobs", blurb: "What ran, when, and whether it worked. Run any job now." },
+    ],
+  },
+  {
+    group: "System",
+    items: [
+      { key: "account", href: "/settings/account", label: "Admin account", blurb: "Change the local admin password." },
+      { key: "updates", href: "/settings/updates", label: "Updates", blurb: "Which version is installed, and installing new ones automatically." },
     ],
   },
 ];

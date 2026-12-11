@@ -9,6 +9,7 @@ import { jobs } from "@/db/schema";
 import { JOB_NAMES, jobDefs, type JobName } from "@/lib/job-defs";
 import { loadSettings } from "@/lib/settings-store";
 import { internetChecks } from "./internet";
+import { updatesJob } from "./updates";
 import { adSync, configBackupAll, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
 
 /** `manual` is true when the run came from "Run now" in the portal. */
@@ -24,6 +25,7 @@ const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | n
   unifi: unifiSync,
   ad: adSync,
   "config-backup": configBackupAll,
+  updates: updatesJob,
   prune,
 };
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=Slice Network Monitor updater (installs new versions, answers requests from the portal)
+Documentation=file:///opt/network-monitor/README.md
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/network-monitor/bin/network-monitor run
+# Pulling an image, backing up the database and waiting for the new version to be healthy.
+TimeoutStartSec=20min

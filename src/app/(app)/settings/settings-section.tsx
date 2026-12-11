@@ -19,7 +19,7 @@ export type FieldState = {
   unreadable?: boolean;
 };
 
-const sourceNote = (f: FieldState) => (f.source === "env" ? "Currently from the .env file. Saving here overrides it." : null);
+const sourceNote = (f: FieldState) => (f.source === "env" ? "Currently set in the environment (.env). Saving here overrides it." : null);
 
 export function SettingsSectionForm({ section, fields, testLabel }: { section: SettingSection; fields: FieldState[]; testLabel?: string }) {
   const [state, action, pending] = useActionState<FormState, FormData>(saveSettingsSection.bind(null, section), null);
@@ -61,7 +61,7 @@ export function SettingsSectionForm({ section, fields, testLabel }: { section: S
           const style = { ...(f.field.wide ? { gridColumn: "1 / -1" } : null), ...(shown(f.field) ? null : { display: "none" }) };
           if (type === "secret") {
             const note = f.unreadable
-              ? "The saved value can't be read (SESSION_SECRET changed). Enter it again."
+              ? "The saved value can't be read (this server's session secret changed). Enter it again."
               : f.secretSet
                 ? `Saved${f.source === "env" ? " in the .env file" : ""}. Leave blank to keep it.`
                 : hint;
