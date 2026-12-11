@@ -7,7 +7,7 @@
  */
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { events, notificationChannels, type NotificationChannel } from "@/db/schema";
+import { devices, events, notificationChannels, type DeviceKind, type NotificationChannel } from "@/db/schema";
 import { deliver, type NotifyEvent } from "@/lib/notify";
 import { wants } from "@/lib/notify-options";
 
@@ -30,9 +30,11 @@ export async function latestEventId(): Promise<number> {
 async function runChannel(ch: NotificationChannel, now: number): Promise<"sent" | "waiting" | "failed" | "idle"> {
   if (ch.failures > 0 && ch.lastAttemptAt && now - ch.lastAttemptAt.getTime() < backoffMs(ch.failures)) return "waiting";
 
-  const pending: NotifyEvent[] = await db()
-    .select({ id: events.id, at: events.at, deviceId: events.deviceId, label: events.label, type: events.type, severity: events.severity, message: events.message })
+  // The device's type, as it is now, feeds the channel's device type filter.
+  const pending: (NotifyEvent & { kind: DeviceKind | null })[] = await db()
+    .select({ id: events.id, at: events.at, deviceId: events.deviceId, label: events.label, type: events.type, severity: events.severity, message: events.message, kind: devices.kind })
     .from(events)
+    .leftJoin(devices, eq(devices.id, events.deviceId))
     .where(and(gt(events.id, ch.lastEventId), lte(events.at, sql`now() - ${sql.raw(`interval '${SETTLE_SEC} seconds'`)}`)))
     .orderBy(asc(events.id))
     .limit(BATCH);

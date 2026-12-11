@@ -71,6 +71,13 @@
       "when": 1797014535538,
       "tag": "0009_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797015252459,
+      "tag": "0010_notification_device_kinds",
+      "breakpoints": true
     }
   ]
 }

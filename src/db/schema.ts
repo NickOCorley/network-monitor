@@ -471,6 +471,12 @@ export const notificationChannels = pgTable("notification_channels", {
   types: text().array().$type<EventType[]>().notNull().default(sql`'{down,up,health}'::text[]`),
   /** Lowest severity to send: "info" sends everything, recoveries included; "warn" problems only; "bad" serious problems only. */
   minSeverity: text().$type<"info" | "warn" | "bad">().notNull().default("info"),
+  /**
+   * Which devices' events to send, by device type: "all", "only" the types in deviceKinds, or
+   * everything "except" them. Events about no device (internet, jobs) always pass this filter.
+   */
+  kindMode: text().$type<"all" | "only" | "except">().notNull().default("all"),
+  deviceKinds: text().array().$type<DeviceKind[]>().notNull().default(sql`'{}'::text[]`),
   /** Wait this long after the first event so a burst (a switch going down) goes out as one message. */
   groupSec: integer().notNull().default(60),
   enabled: boolean().notNull().default(true),

@@ -4,7 +4,9 @@ import { useActionState, useEffect, useRef, useState, useTransition } from "reac
 import { deleteNotificationChannel, saveNotificationChannel, setNotificationChannelEnabled, testNotificationChannel, type FormState } from "@/app/(app)/actions";
 import { Button } from "@/components/interactive";
 import type { ChannelFormat, EventType } from "@/db/schema";
-import { CHANNEL_TYPES, FORMAT_OPTIONS, GROUP_OPTIONS, SEVERITY_OPTIONS } from "@/lib/notify-options";
+import { kindLabels } from "@/lib/format";
+import { DEVICE_KINDS, type DeviceKind } from "@/lib/kinds";
+import { CHANNEL_TYPES, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, SEVERITY_OPTIONS, type KindMode } from "@/lib/notify-options";
 import { Modal, useConfirm } from "@/ui/dialog";
 import { Checkbox, Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -26,6 +28,8 @@ export type ChannelView = {
   types: EventType[];
   minSeverity: "info" | "warn" | "bad";
   groupSec: number;
+  kindMode: KindMode;
+  deviceKinds: DeviceKind[];
   enabled: boolean;
 };
 
@@ -35,6 +39,8 @@ const kindOptions = [
 ];
 
 const DEFAULT_TYPES: EventType[] = ["down", "up", "health", "job"];
+/** New destinations leave out devices that come and go as people do: workstations and phones. */
+const DEFAULT_EXCLUDED: DeviceKind[] = ["workstation", "phone"];
 
 /** Adds a destination, or edits one (`channel`). */
 export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone?: () => void }) {
@@ -44,6 +50,7 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
   const v = state?.values ?? {};
   const [kind, setKind] = useState<string>(channel?.kind ?? v.kind ?? "email");
   const [format, setFormat] = useState<string>(channel?.format ?? v.format ?? "teams");
+  const [kindMode, setKindMode] = useState<KindMode>(channel?.kindMode ?? "except");
 
   useEffect(() => {
     if (!state?.ok) return;
@@ -53,12 +60,14 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
       formRef.current?.reset();
       setKind("email");
       setFormat("teams");
+      setKindMode("except");
     }
   }, [state, toast, onDone]);
 
   const err = state?.fieldErrors ?? {};
   const id = (name: string) => `ch-${channel?.id ?? "new"}-${name}`;
   const types = v.types !== undefined ? (v.types.split(",").filter(Boolean) as EventType[]) : (channel?.types ?? DEFAULT_TYPES);
+  const deviceKinds = v.deviceKinds !== undefined ? (v.deviceKinds.split(",").filter(Boolean) as DeviceKind[]) : channel?.kindMode === "all" ? DEFAULT_EXCLUDED : (channel?.deviceKinds ?? DEFAULT_EXCLUDED);
   const formatHint = FORMAT_OPTIONS.find((o) => o.value === format)?.hint;
 
   return (
@@ -130,6 +139,29 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
             ))}
           </div>
           {err.types ? <p style={{ fontSize: "0.875rem", color: color.bad, fontWeight: 550, margin: "4px 0 0" }}>{err.types}</p> : null}
+        </fieldset>
+
+        <fieldset style={{ margin: 0, padding: 0, border: 0, minWidth: 0, ...s.stack(space.sm) }}>
+          <legend style={{ padding: 0, marginBottom: 4, fontSize: "0.92rem", fontWeight: 650, color: color.ink }}>Which devices</legend>
+          <FormGrid min={220}>
+            <Field
+              label="Device types"
+              htmlFor={id("kindMode")}
+              hint="By the type on each device's page. Internet outages and background jobs aren't about a device, so they're always sent."
+              error={err.kindMode}
+            >
+              <Select id={id("kindMode")} name="kindMode" label="Device types" value={kindMode} onChange={(x) => setKindMode(x as KindMode)} options={KIND_MODE_OPTIONS} invalid={!!err.kindMode} />
+            </Field>
+          </FormGrid>
+          {/* Hidden rather than removed while "All devices" is picked, so switching back keeps the ticks. */}
+          <div style={kindMode === "all" ? { display: "none" } : s.stack(0)}>
+            <div style={s.grid(190, 0)}>
+              {DEVICE_KINDS.map((k) => (
+                <Checkbox key={k} name="deviceKinds" value={k} defaultChecked={deviceKinds.includes(k)} label={kindLabels[k] ?? k} />
+              ))}
+            </div>
+            {err.deviceKinds ? <p style={{ fontSize: "0.875rem", color: color.bad, fontWeight: 550, margin: "4px 0 0" }}>{err.deviceKinds}</p> : null}
+          </div>
         </fieldset>
 
         <FormGrid min={220}>

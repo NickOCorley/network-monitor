@@ -60,6 +60,8 @@ export default async function NotificationsPage() {
                     types: r.types,
                     minSeverity: r.minSeverity,
                     groupSec: r.groupSec,
+                    kindMode: r.kindMode,
+                    deviceKinds: r.deviceKinds,
                     enabled: r.enabled,
                   };
                   return (

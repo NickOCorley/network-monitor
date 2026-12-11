@@ -16,7 +16,7 @@ import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { encrypt, saveSettings } from "@/lib/settings-store";
 import { deliver, testEvents, verifySmtp } from "@/lib/notify";
-import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, parseRecipients, SEVERITY_OPTIONS } from "@/lib/notify-options";
+import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, parseRecipients, SEVERITY_OPTIONS, type KindMode } from "@/lib/notify-options";
 import { backupDevice } from "@/lib/ssh";
 import { installCertificate, makeSelfSigned, parseNames } from "@/lib/tls";
 import { fetchComputers } from "@/poller/ad";
@@ -669,12 +669,16 @@ function readChannel(fd: FormData, existing?: NotificationChannel) {
   if (!SEVERITY_OPTIONS.some((o) => o.value === minSeverity)) fieldErrors.minSeverity = "Pick which events to send.";
   const groupSec = Number(field(fd, "groupSec"));
   if (!GROUP_OPTIONS.some((o) => Number(o.value) === groupSec)) fieldErrors.groupSec = "Pick when to send.";
+  const kindMode = field(fd, "kindMode") as KindMode;
+  if (!KIND_MODE_OPTIONS.some((o) => o.value === kindMode)) fieldErrors.kindMode = "Pick which devices to send about.";
+  const deviceKinds = fd.getAll("deviceKinds").map(String).filter((k): k is DeviceKind => (DEVICE_KINDS as readonly string[]).includes(k));
+  if (kindMode !== "all" && !deviceKinds.length) fieldErrors.deviceKinds = kindMode === "only" ? "Pick the device types to send about." : "Pick the device types to leave out.";
 
-  // Checkboxes come back as repeated "types" entries: echo them as one comma-separated value.
-  const values = { ...echo(fd, ["types", "url"]), types: types.join(",") };
+  // Checkboxes come back as repeated entries: echo them as one comma-separated value.
+  const values = { ...echo(fd, ["types", "deviceKinds", "url"]), types: types.join(","), deviceKinds: deviceKinds.join(",") };
   if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields. Nothing was saved.", fieldErrors, values } as const;
   return {
-    row: { name, kind: kind as "email" | "webhook", recipients, format, types, minSeverity: minSeverity as "info" | "warn" | "bad", groupSec, ...(url !== undefined ? { url } : {}) },
+    row: { name, kind: kind as "email" | "webhook", recipients, format, types, minSeverity: minSeverity as "info" | "warn" | "bad", groupSec, kindMode, deviceKinds: kindMode === "all" ? [] : deviceKinds, ...(url !== undefined ? { url } : {}) },
   } as const;
 }
 

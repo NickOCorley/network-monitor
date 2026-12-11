@@ -1,0 +1,2 @@
+ALTER TABLE "notification_channels" ADD COLUMN "kind_mode" text DEFAULT 'all' NOT NULL;--> statement-breakpoint
+ALTER TABLE "notification_channels" ADD COLUMN "device_kinds" text[] DEFAULT '{}'::text[] NOT NULL;

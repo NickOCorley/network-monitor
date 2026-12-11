@@ -1,5 +1,6 @@
 /** Choices for notification channels. Pure data: imported by the portal's client forms too. */
-import type { ChannelFormat, EventSeverity, EventType } from "@/db/schema";
+import type { ChannelFormat, DeviceKind, EventSeverity, EventType } from "@/db/schema";
+import { kindLabels } from "./format";
 
 /** The event types a channel can pick, in the order the portal lists them. */
 export const CHANNEL_TYPES: { value: EventType; label: string; hint: string }[] = [
@@ -36,9 +37,25 @@ export const FORMAT_OPTIONS: { value: ChannelFormat; label: string; hint: string
 
 export const SEVERITY_RANK: Record<EventSeverity, number> = { info: 0, ok: 0, warn: 1, bad: 2 };
 
-/** Whether a channel wants an event. */
-export function wants(ch: { types: EventType[]; minSeverity: "info" | "warn" | "bad" }, e: { type: EventType; severity: EventSeverity }): boolean {
-  return ch.types.includes(e.type) && SEVERITY_RANK[e.severity] >= SEVERITY_RANK[ch.minSeverity];
+export type KindMode = "all" | "only" | "except";
+
+export const KIND_MODE_OPTIONS: { value: KindMode; label: string }[] = [
+  { value: "all", label: "All devices" },
+  { value: "except", label: "All except these types" },
+  { value: "only", label: "Only these types" },
+];
+
+type ChannelFilter = { types: EventType[]; minSeverity: "info" | "warn" | "bad"; kindMode: KindMode; deviceKinds: DeviceKind[] };
+
+/**
+ * Whether a channel wants an event. `kind` is the type of the device the event is about, as it is
+ * now; null for events about no device (the internet connection, jobs, settings), which the
+ * device type filter always lets through.
+ */
+export function wants(ch: ChannelFilter, e: { type: EventType; severity: EventSeverity; kind: DeviceKind | null }): boolean {
+  if (!ch.types.includes(e.type) || SEVERITY_RANK[e.severity] < SEVERITY_RANK[ch.minSeverity]) return false;
+  if (e.kind === null || ch.kindMode === "all") return true;
+  return ch.deviceKinds.includes(e.kind) === (ch.kindMode === "only");
 }
 
 /** Email addresses from a comma, semicolon or space separated list. */
@@ -52,9 +69,11 @@ export function parseRecipients(text: string): string[] {
 export const EMAIL_RE = /^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/;
 
 /** What a channel sends, in a few words, for the list of destinations. */
-export function channelSummary(ch: { types: EventType[]; minSeverity: "info" | "warn" | "bad"; groupSec: number }): string {
+export function channelSummary(ch: ChannelFilter & { groupSec: number }): string {
   const types = CHANNEL_TYPES.filter((t) => ch.types.includes(t.value)).map((t) => t.label.toLowerCase());
   const which = ch.minSeverity === "bad" ? " (serious only)" : ch.minSeverity === "warn" ? " (problems only)" : "";
   const when = GROUP_OPTIONS.find((g) => Number(g.value) === ch.groupSec)?.label ?? "";
-  return `${types.join(", ")}${which}. ${when}.`;
+  const kinds = ch.deviceKinds.map((k) => kindLabels[k]?.toLowerCase() ?? k).join(", ");
+  const devices = ch.kindMode === "all" || !kinds ? "" : ch.kindMode === "only" ? ` Only ${kinds}.` : ` Not ${kinds}.`;
+  return `${types.join(", ")}${which}.${devices} ${when}.`;
 }
