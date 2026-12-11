@@ -18,7 +18,9 @@ export function secret(name: SecretName): string | undefined {
   if (!value) {
     const file = process.env[`${name}_FILE`] || `/run/secrets/${name.toLowerCase()}`;
     try {
-      value = readFileSync(file, "utf8").trim() || undefined;
+      // A runtime path outside the project (Docker secrets): tell the build not to trace it, or it
+      // copies the whole repository into the standalone output.
+      value = readFileSync(/* turbopackIgnore: true */ file, "utf8").trim() || undefined;
     } catch {
       value = undefined;
     }

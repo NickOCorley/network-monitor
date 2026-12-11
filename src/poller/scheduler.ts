@@ -10,6 +10,9 @@ import { JOB_NAMES, jobDefs, type JobName } from "@/lib/job-defs";
 import { loadSettings } from "@/lib/settings-store";
 import { internetChecks } from "./internet";
 import { updatesJob } from "./updates";
+import { hypervAll } from "./hyperv";
+import { logEvent } from "./inventory";
+import { notifyAll } from "./notify";
 import { adSync, configBackupAll, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
 
 /** `manual` is true when the run came from "Run now" in the portal. */
@@ -24,7 +27,9 @@ const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | n
   "snmp-tables": snmpTables,
   unifi: unifiSync,
   ad: adSync,
+  hyperv: hypervAll,
   "config-backup": configBackupAll,
+  notify: notifyAll,
   updates: updatesJob,
   prune,
 };
@@ -32,7 +37,8 @@ const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | n
 const TICK_MS = 5_000;
 const state = globalThis as unknown as { __nmScheduler?: { timer: NodeJS.Timeout; running: Set<JobName>; lastStart: Map<JobName, number> } };
 
-async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>, manual = false) {
+/** `wasOk` is the previous run's result: a job that starts failing, or works again, is logged as an event (and so can be notified). */
+async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>, manual = false, wasOk: boolean | null = null) {
   s.running.add(name);
   const startedAt = new Date();
   s.lastStart.set(name, startedAt.getTime());
@@ -44,6 +50,7 @@ async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>,
       .insert(jobs)
       .values({ name, startedAt, finishedAt: new Date(), ok: true, message, durationMs: Date.now() - startedAt.getTime() })
       .onConflictDoUpdate({ target: jobs.name, set: { startedAt, finishedAt: new Date(), ok: true, message, durationMs: Date.now() - startedAt.getTime() } });
+    if (wasOk === false) await logEvent({ label: jobDefs[name].label, type: "job", severity: "ok", message: `${jobDefs[name].label} is working again` }).catch(() => {});
   } catch (err) {
     const message = (err as Error).message?.slice(0, 500) || String(err);
     console.error(`[poller] ${name} failed:`, err);
@@ -52,6 +59,7 @@ async function runJob(name: JobName, s: NonNullable<typeof state.__nmScheduler>,
       .values({ name, startedAt, finishedAt: new Date(), ok: false, message, durationMs: Date.now() - startedAt.getTime() })
       .onConflictDoUpdate({ target: jobs.name, set: { startedAt, finishedAt: new Date(), ok: false, message, durationMs: Date.now() - startedAt.getTime() } })
       .catch(() => {});
+    if (wasOk !== false) await logEvent({ label: jobDefs[name].label, type: "job", severity: "warn", message: `${jobDefs[name].label} failed: ${message}` }).catch(() => {});
   } finally {
     s.running.delete(name);
   }
@@ -76,7 +84,7 @@ async function tick(s: NonNullable<typeof state.__nmScheduler>) {
     const requested = row?.requestedAt && row.requestedAt.getTime() > last;
     if (requested || now - last >= def.intervalMs()) {
       if (requested) await db().update(jobs).set({ requestedAt: null }).where(eq(jobs.name, name));
-      void runJob(name, s, Boolean(requested));
+      void runJob(name, s, Boolean(requested), row?.ok ?? null);
     }
   }
 }

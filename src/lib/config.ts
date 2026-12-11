@@ -79,6 +79,40 @@ export const config = {
     return Math.max(4, num("SCAN_CONCURRENCY", 64));
   },
 
+  /** Where people open the portal (https://host:port), for links in notifications. Empty = no links. */
+  get portalUrl() {
+    return str("PORTAL_URL").replace(/\/+$/, "");
+  },
+
+  smtp: {
+    get host() {
+      return str("SMTP_HOST");
+    },
+    get port() {
+      return Math.min(65535, Math.max(1, Math.round(num("SMTP_PORT", 25))));
+    },
+    /** "auto" (STARTTLS when offered), "tls" (implicit TLS, port 465) or "none". */
+    get security(): "auto" | "tls" | "none" {
+      const v = str("SMTP_SECURITY", "auto");
+      return v === "tls" || v === "none" ? v : "auto";
+    },
+    get user() {
+      return str("SMTP_USER");
+    },
+    get password() {
+      return str("SMTP_PASSWORD");
+    },
+    get from() {
+      return str("SMTP_FROM");
+    },
+    get verifyTls() {
+      return bool("SMTP_VERIFY_TLS", false);
+    },
+    get configured() {
+      return Boolean(this.host && this.from);
+    },
+  },
+
   unifi: {
     get url() {
       return str("UNIFI_URL").replace(/\/+$/, "");

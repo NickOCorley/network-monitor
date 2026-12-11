@@ -92,6 +92,38 @@ export function sshConnect(t: SshTarget, timeoutMs = 15_000): Promise<{ client: 
   });
 }
 
+/**
+ * Runs one command over an "exec" channel (no shell, no prompts) and collects what it printed. For
+ * servers (Windows OpenSSH, Linux); switch CLIs mostly need the interactive shell in fetchConfig.
+ */
+export async function sshExec(t: SshTarget, command: string, timeoutMs = 120_000): Promise<{ stdout: string; stderr: string; code: number | null; hostKey: string }> {
+  const { client, hostKey } = await sshConnect(t);
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`The command didn't finish within ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs);
+      client.exec(command, (err, stream) => {
+        if (err) {
+          clearTimeout(timer);
+          reject(new Error(`${t.host} refused to run a command over SSH: ${err.message}`));
+          return;
+        }
+        const out: Buffer[] = [];
+        const errOut: Buffer[] = [];
+        let code: number | null = null;
+        stream.on("data", (b: Buffer) => out.push(b));
+        stream.stderr.on("data", (b: Buffer) => errOut.push(b));
+        stream.on("exit", (c: number | null) => (code = c));
+        stream.on("close", () => {
+          clearTimeout(timer);
+          resolve({ stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(errOut).toString("utf8"), code, hostKey });
+        });
+      });
+    });
+  } finally {
+    client.end();
+  }
+}
+
 /** A device's saved SSH settings, secrets decrypted. */
 export async function loadSsh(deviceId: number): Promise<{ device: Device; ssh: DeviceSsh | undefined; login: SshLogin & { enablePassword?: string } } | null> {
   const device = (await db().select().from(devices).where(eq(devices.id, deviceId)).limit(1))[0];

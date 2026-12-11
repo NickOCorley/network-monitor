@@ -4,7 +4,7 @@
  */
 
 export type SettingType = "text" | "number" | "bool" | "secret" | "choice";
-export type SettingSection = "network" | "monitoring" | "ad" | "unifi" | "updates";
+export type SettingSection = "network" | "monitoring" | "ad" | "unifi" | "updates" | "notify";
 
 export type SettingField = {
   key: string;
@@ -42,6 +42,10 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
   updates: {
     title: "Automatic updates",
     intro: "New versions are installed by the updater on the server. It backs up the database first, and puts the previous version back if the new one doesn't start.",
+  },
+  notify: {
+    title: "Email server",
+    intro: "The mail server email notifications are sent through: your Exchange server, a Microsoft 365 SMTP relay connector, or any relay that accepts mail from this server. Webhooks don't need it.",
   },
   unifi: {
     title: "UniFi",
@@ -130,6 +134,37 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "UNIFI_SITE", section: "unifi", label: "Site ID", type: "text", default: "default", hint: "From the controller's address bar: …/manage/site/default/… Not the display name." },
   { key: "UNIFI_INTERVAL_MIN", section: "unifi", label: "Sync every (minutes)", type: "number", default: "10", min: 1, max: 1440 },
   { key: "UNIFI_VERIFY_TLS", section: "unifi", label: "Verify the controller's TLS certificate (leave off for the self-signed certificate it ships with)", type: "bool", default: "false" },
+
+  // Notifications
+  {
+    key: "SMTP_SECURITY",
+    section: "notify",
+    label: "Encryption",
+    type: "choice",
+    default: "auto",
+    wide: true,
+    options: [
+      { value: "auto", label: "STARTTLS when offered", hint: "Port 25 or 587. Encrypts if the server supports it, as Exchange does." },
+      { value: "tls", label: "TLS from the start", hint: "Port 465 (SMTPS)." },
+      { value: "none", label: "None", hint: "Plain text, for a relay that only takes unencrypted mail." },
+    ],
+  },
+  { key: "SMTP_HOST", section: "notify", label: "SMTP server", type: "text", default: "", placeholder: "mail.corp.example.com", hint: "Host name or IP address." },
+  { key: "SMTP_PORT", section: "notify", label: "Port", type: "number", default: "25", min: 1, max: 65535 },
+  { key: "SMTP_FROM", section: "notify", label: "From address", type: "text", default: "", placeholder: "Network Monitor <netmon@corp.example.com>", hint: "Most relays only accept a sender in your own domain.", wide: true },
+  { key: "SMTP_USER", section: "notify", label: "Username", type: "text", default: "", hint: "Leave empty for a relay that accepts mail from this server's IP address." },
+  { key: "SMTP_PASSWORD", section: "notify", label: "Password", type: "secret", default: "" },
+  {
+    key: "PORTAL_URL",
+    section: "notify",
+    label: "Portal address, for links in notifications",
+    type: "text",
+    default: "",
+    placeholder: "https://netmon.corp.example.com:8080",
+    hint: "The address people open the portal at. Used by email and webhooks. Empty = notifications without links.",
+    wide: true,
+  },
+  { key: "SMTP_VERIFY_TLS", section: "notify", label: "Verify the mail server's TLS certificate (only if this server trusts your internal CA)", type: "bool", default: "false" },
 ];
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((f) => [f.key, f]));

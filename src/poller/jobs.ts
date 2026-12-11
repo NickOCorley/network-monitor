@@ -4,7 +4,7 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, pingSamples, snmpProfiles, subnets, type Device, type DeviceKind, type Subnet } from "@/db/schema";
+import { deviceMetrics, deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, metricSamples, pingSamples, snmpProfiles, subnets, type Device, type DeviceKind, type MetricStatus, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
 import { updateOui } from "@/lib/oui";
@@ -16,6 +16,7 @@ import { displayName, logEvent, removeSource, upsertDevice, inferKind, mergeAddr
 import { nbstat } from "./netbios";
 import { probe } from "./probe";
 import { getArp, getFdb, getInterfaces, getSystem, getOwnAddresses } from "./snmp";
+import { ALERT_GROUPS, collectHealth, type Reading } from "./health";
 import { fetchUnifi } from "./unifi";
 
 const minutes = (n: number) => n * 60_000;
@@ -246,6 +247,9 @@ export async function snmpPoll(): Promise<string> {
       // Through upsertDevice so the type is re-inferred from what the device reports now.
       await upsertDevice(d.ip, "snmp", { set: { ...sys, snmpPolledAt: new Date(), snmpError: null } });
       await pollInterfaces(d, p);
+      // Health is extra: a device that answers the system group but times out on a big table
+      // still counts as polled.
+      await pollHealth({ ...d, sysObjectId: sys.sysObjectId || d.sysObjectId }, p).catch((err) => console.error(`[poller] health ${d.ip}:`, (err as Error).message));
       addressSets.push(await fillOwnMacs(d, p));
       ok++;
     } catch (err) {
@@ -335,6 +339,68 @@ async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
   // Interfaces that disappeared (removed module, deleted VLAN interface).
   if (prev.size) await db().delete(interfaces).where(inArray(interfaces.id, [...prev.values()].map((i) => i.id)));
   if (samples.length) await db().insert(interfaceSamples).values(samples);
+}
+
+const STATUS_WORDS: Record<MetricStatus, string> = { ok: "back to normal", warn: "needs attention", bad: "has a problem", unknown: "no longer reporting" };
+
+/** Words for an event about one reading: "Disk 5 (WD Elements 25A2): health is Abnormal". */
+function describeReading(r: Reading): string {
+  const what = r.group === "temperature" ? `${r.label} temperature` : r.label;
+  const sub = r.group === "disk" && r.detail ? ` (${r.detail.split(" · ")[0]})` : "";
+  const reasons: string[] = [];
+  if (r.statusText && !/^(good|ready)$/i.test(r.statusText)) reasons.push(r.group === "disk" ? `health is ${r.statusText}` : `state is ${r.statusText}`);
+  if (r.value !== null && r.status !== "ok") {
+    if (r.unit === "%") reasons.push(`${Math.round(r.value)}% full`);
+    else if (r.unit === "C") reasons.push(`${Math.round(r.value)} °C`);
+    else if (r.unit === "rpm" && r.value === 0) reasons.push("not spinning");
+  }
+  return `${what}${sub}: ${r.status === "ok" ? STATUS_WORDS.ok : reasons.join(", ") || STATUS_WORDS[r.status]}`;
+}
+
+/** Health readings (CPU, memory, disks, volumes…): latest values, history, and events on status changes. */
+async function pollHealth(d: Device, p: typeof snmpProfiles.$inferSelect) {
+  const now = new Date();
+  const stored = await db().select().from(deviceMetrics).where(eq(deviceMetrics.deviceId, d.id));
+  const prev = new Map(stored.map((m) => [m.key, m]));
+  const readings = await collectHealth(d.ip, p, d.sysObjectId, new Map(stored.map((m) => [m.key, m.status])));
+  const samples: (typeof metricSamples.$inferInsert)[] = [];
+  const seen = new Set<string>();
+
+  for (const r of readings) {
+    if (seen.has(r.key)) continue;
+    seen.add(r.key);
+    const old = prev.get(r.key);
+    const values = {
+      group: r.group,
+      label: r.label,
+      detail: r.detail ?? "",
+      value: r.value,
+      unit: r.unit ?? null,
+      used: r.used ?? null,
+      total: r.total ?? null,
+      status: r.status,
+      statusText: r.statusText ?? "",
+      polledAt: now,
+    };
+    let id: number;
+    if (old) {
+      await db().update(deviceMetrics).set(values).where(eq(deviceMetrics.id, old.id));
+      id = old.id;
+    } else {
+      id = (await db().insert(deviceMetrics).values({ ...values, deviceId: d.id, key: r.key }).returning({ id: deviceMetrics.id }))[0]!.id;
+    }
+    if (r.value !== null) samples.push({ metricId: id, at: now, value: r.value });
+
+    // An event when something that matters changes state, or shows up already in trouble.
+    const was = old?.status ?? "ok";
+    if (ALERT_GROUPS.has(r.group) && r.status !== "unknown" && r.status !== was && !(was === "unknown" && r.status === "ok")) {
+      await logEvent({ deviceId: d.id, label: displayName(d), type: "health", severity: r.status === "ok" ? "ok" : r.status, message: describeReading(r) });
+    }
+  }
+  // Readings the device no longer reports (a removed disk, a deleted volume).
+  const gone = stored.filter((m) => !seen.has(m.key));
+  if (gone.length) await db().delete(deviceMetrics).where(inArray(deviceMetrics.id, gone.map((m) => m.id)));
+  if (samples.length) await db().insert(metricSamples).values(samples);
 }
 
 /** Forwarding tables (which MAC is on which switch port) and ARP tables (IP → MAC). */
@@ -537,6 +603,7 @@ export async function prune(): Promise<string> {
   const keep = ago(config.retentionDays * 24 * 60 * 60_000);
   await db().delete(pingSamples).where(lt(pingSamples.at, keep));
   await db().delete(interfaceSamples).where(lt(interfaceSamples.at, keep));
+  await db().delete(metricSamples).where(lt(metricSamples.at, keep));
   await db().delete(internetSamples).where(lt(internetSamples.at, keep));
   await db().delete(internetOutages).where(lt(internetOutages.startedAt, ago(365 * 24 * 60 * 60_000)));
   await db()

@@ -6,7 +6,7 @@ import { color, mix, s } from "@/ui/theme";
 import { Empty } from "./bits";
 import { RowLink } from "./interactive";
 
-const typeLabel: Record<Event["type"], string> = { down: "Went down", up: "Back up", new: "New device", changed: "Changed", job: "Job", access: "Access" };
+const typeLabel: Record<Event["type"], string> = { down: "Went down", up: "Back up", new: "New device", changed: "Changed", job: "Job", access: "Access", health: "Health" };
 
 /** The stored message minus what the row already shows (the device name and the event type). */
 function detail(e: Event): string {

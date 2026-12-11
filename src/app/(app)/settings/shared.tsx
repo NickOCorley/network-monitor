@@ -1,7 +1,7 @@
 /** Server-side pieces shared by the Settings pages. */
-import { and, count, isNotNull, isNull } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/db";
-import { devices, jobs, localUsers, snmpProfiles } from "@/db/schema";
+import { deviceSsh, devices, jobs, localUsers, notificationChannels, snmpProfiles, virtualMachines } from "@/db/schema";
 import { Panel, TableWrap, td, th } from "@/components/bits";
 import { HoverRow } from "@/components/interactive";
 import { config } from "@/lib/config";
@@ -124,19 +124,24 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
   await loadSettings();
   const now = Date.now();
   const rows = await jobRows();
-  const [[profiles], [answering], vendors, [admin], update, cert] = await Promise.all([
+  const [[profiles], [answering], hvHosts, [vmCount], vendors, [admin], update, cert, channels] = await Promise.all([
     db().select({ n: count() }).from(snmpProfiles),
     db().select({ n: count() }).from(devices).where(and(isNotNull(devices.snmpProfileId), isNull(devices.mergedIntoId))),
+    db().select({ ok: deviceSsh.lastHypervOk }).from(deviceSsh).where(eq(deviceSsh.hypervEnabled, true)),
+    db().select({ n: count() }).from(virtualMachines),
     ouiCount(),
     db().select().from(localUsers).orderBy(localUsers.id).limit(1),
     readStatus(),
     readCertificate().catch(() => null),
+    db().select({ kind: notificationChannels.kind, enabled: notificationChannels.enabled, ok: notificationChannels.lastOk }).from(notificationChannels),
   ]);
   const certDays = cert ? Math.floor((cert.validTo.getTime() - now) / 86_400_000) : 0;
   const certUntil = cert ? `Valid until ${cert.validTo.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.` : "";
   const newer = update?.latest && compareVersions(update.latest, APP_VERSION) > 0 ? update.latest : null;
   const failing = Object.values(jobDefs).filter((d) => d.enabled() && rows.get(d.name)?.ok === false);
   const snmpFailed = (["snmp-poll", "snmp-tables"] as const).map((n) => rows.get(n)).find((r) => r?.ok === false);
+  const active = channels.filter((c) => c.enabled);
+  const failingChannels = active.filter((c) => c.ok === false).length;
   const dns = config.dnsServers;
   const ports = config.tcpProbePorts;
 
@@ -154,6 +159,11 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
               label: `${profiles!.n} profile${profiles!.n === 1 ? "" : "s"}`,
               summary: `${answering!.n} device${answering!.n === 1 ? "" : "s"} answering SNMP.`,
             },
+    hyperv: !hvHosts.length
+      ? { tone: "off", label: "No hosts" }
+      : hvHosts.some((h) => h.ok === false)
+        ? { tone: "bad", label: `${hvHosts.filter((h) => h.ok === false).length} failing`, summary: `${hvHosts.length} host${hvHosts.length === 1 ? "" : "s"}; see the failing ones on the Hyper-V hosts page.` }
+        : { tone: "ok", label: `${hvHosts.length} host${hvHosts.length === 1 ? "" : "s"}`, summary: `${vmCount!.n} virtual machine${vmCount!.n === 1 ? "" : "s"} listed.` },
     network: {
       tone: "info",
       label: "",
@@ -164,6 +174,13 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
       label: "",
       summary: `Checked every ${config.pingIntervalSec}s, down after ${config.downAfterFails} missed. History kept ${config.retentionDays} days.`,
     },
+    notifications: !active.length
+      ? { tone: "off", label: channels.length ? "All paused" : "Not set up", summary: "Events only show in the portal." }
+      : active.some((c) => c.kind === "email") && !config.smtp.configured
+        ? { tone: "bad", label: "No email server", summary: "Email destinations need the SMTP server and From address." }
+        : failingChannels
+          ? { tone: "bad", label: `${failingChannels} failing`, summary: "A destination couldn't be reached; it's retried automatically." }
+          : { tone: "ok", label: `${active.length} destination${active.length === 1 ? "" : "s"}`, summary: `${active.filter((c) => c.kind === "email").length} email, ${active.filter((c) => c.kind === "webhook").length} webhook.` },
     account: admin
       ? { tone: "ok", label: admin.username, summary: `Password last changed ${timeAgo(admin.passwordChangedAt, now)}.` }
       : { tone: "bad", label: "Not created" },

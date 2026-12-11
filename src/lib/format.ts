@@ -34,6 +34,19 @@ export function duration(sec: number | null | undefined): string {
   return `${m}m`;
 }
 
+/** Storage sizes in powers of 1024 with the familiar labels, the way NAS and OS screens show them. */
+export function bytes(v: number | null | undefined): string {
+  if (v === null || v === undefined) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let i = 0;
+  let n = v;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n >= 100 || i === 0 ? Math.round(n) : Number(n.toFixed(n >= 10 ? 1 : 2))} ${units[i]}`;
+}
+
 export function bps(v: number | null | undefined): string {
   if (v === null || v === undefined) return "—";
   const units = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
@@ -78,4 +91,5 @@ export const sourceLabels: Record<string, string> = {
   ad: "AD",
   unifi: "UniFi",
   snmp: "SNMP",
+  hyperv: "Hyper-V",
 };

@@ -4,7 +4,7 @@ import { config } from "./config";
 /** Set by deploy/compose.yaml when the host updater is installed. */
 const updaterMounted = () => Boolean(process.env.NM_STATE_DIR);
 
-export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "config-backup", "updates", "prune"] as const;
+export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "hyperv", "config-backup", "notify", "updates", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -57,7 +57,7 @@ export const jobDefs: Record<JobName, JobDef> = {
   "snmp-poll": {
     name: "snmp-poll",
     label: "SNMP polling",
-    description: "System info, uptime and interface traffic from SNMP devices.",
+    description: "System info, uptime, interface traffic and health (CPU, memory, disks, volumes) from SNMP devices.",
     intervalMs: () => config.snmpIntervalMin * 60_000,
     enabled: () => true,
   },
@@ -84,11 +84,25 @@ export const jobDefs: Record<JobName, JobDef> = {
     enabled: () => config.ad.configured,
     disabledReason: "Add the server URL, bind user, password and search base in Settings → Active Directory.",
   },
+  hyperv: {
+    name: "hyperv",
+    label: "Hyper-V hosts",
+    description: "Every 5 minutes, logs in over SSH to hosts with Hyper-V turned on, lists their virtual machines (PowerShell Get-VM) and matches them to devices.",
+    intervalMs: () => 5 * 60_000,
+    enabled: () => true,
+  },
   "config-backup": {
     name: "config-backup",
     label: "Configuration backups",
     description: "Logs in over SSH to devices with backups turned on and saves their configuration when it changed.",
     intervalMs: () => 24 * 60 * 60_000,
+    enabled: () => true,
+  },
+  notify: {
+    name: "notify",
+    label: "Notifications",
+    description: "Every 15 seconds, sends new events to the email lists and webhooks under Settings → Notifications.",
+    intervalMs: () => 15_000,
     enabled: () => true,
   },
   updates: {

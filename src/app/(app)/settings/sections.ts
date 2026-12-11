@@ -1,6 +1,6 @@
 /** The Settings sections, in sidebar order. Pure data: imported by the client sidebar too. */
 
-export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "network" | "monitoring" | "jobs" | "account" | "https" | "updates";
+export type SectionKey = "overview" | "ad" | "unifi" | "snmp" | "hyperv" | "network" | "monitoring" | "notifications" | "jobs" | "account" | "https" | "updates";
 
 export type NavEntry = { key: SectionKey; href: string; label: string; blurb: string };
 
@@ -15,6 +15,7 @@ export const SETTINGS_NAV: { group: string; items: NavEntry[] }[] = [
       { key: "ad", href: "/settings/active-directory", label: "Active Directory", blurb: "Import domain computers and let domain users sign in." },
       { key: "unifi", href: "/settings/unifi", label: "UniFi", blurb: "APs, switches, and which AP or switch port each client is on." },
       { key: "snmp", href: "/settings/snmp", label: "SNMP", blurb: "Credentials for switches, the firewall and servers." },
+      { key: "hyperv", href: "/settings/hyperv", label: "Hyper-V hosts", blurb: "Setup script and guide for listing virtual machines over SSH." },
     ],
   },
   {
@@ -22,6 +23,7 @@ export const SETTINGS_NAV: { group: string; items: NavEntry[] }[] = [
     items: [
       { key: "network", href: "/settings/network", label: "Network and DNS", blurb: "DNS servers for names, and fallback ports for hosts that drop ping." },
       { key: "monitoring", href: "/settings/monitoring", label: "Checks and history", blurb: "How often devices are checked, when they count as down, and how long history is kept." },
+      { key: "notifications", href: "/settings/notifications", label: "Notifications", blurb: "Email and webhooks (Teams, Slack, ntfy) when devices go down or have problems." },
       { key: "jobs", href: "/settings/jobs", label: "Background jobs", blurb: "What ran, when, and whether it worked. Run any job now." },
     ],
   },

@@ -181,11 +181,12 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     const v = vendorFromMac(mac);
     if (v) update.vendor = v;
   }
-  if (!existing.kindLocked) {
+  if (existing.kindLocked) delete update.kind;
+  else if (set.kind === undefined) {
     // UniFi's own word on its gear stands between syncs: an AP's SNMP sysDescr is often a bare
     // "Linux ...", which would otherwise make it a server after every SNMP poll.
     const unifiOwned = existing.unifiId && (["ap", "switch", "router"] as DeviceKind[]).includes(existing.kind) ? existing.kind : null;
-    const kind = inferKind({
+    let kind = inferKind({
       unifiKind: unifiKind ?? unifiOwned,
       mac,
       sysDescr: (update.sysDescr as string | undefined) ?? existing.sysDescr,
@@ -194,6 +195,8 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
       model: (update.model as string | undefined) ?? existing.model,
       vendor: (update.vendor as string | undefined) ?? existing.vendor,
     });
+    // A Hyper-V host's word (this is a VM / a host) isn't undone by a generic guess from AD or SNMP.
+    if ((existing.kind === "vm" || existing.kind === "hypervisor") && (kind === "server" || kind === "workstation")) kind = null;
     if (kind && kind !== existing.kind) update.kind = kind;
   }
   if (existing.mac && update.mac && existing.mac !== update.mac) {
@@ -222,6 +225,7 @@ export const sourceLabel: Record<DeviceSource, string> = {
   ad: "Active Directory",
   unifi: "UniFi",
   snmp: "SNMP",
+  hyperv: "a Hyper-V host",
 };
 
 /* ------------------------------------------------------------------ */

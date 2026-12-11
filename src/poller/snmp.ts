@@ -42,7 +42,7 @@ const OID = {
   ipAdEntIfIndex: "1.3.6.1.2.1.4.20.1.2",
 } as const;
 
-type Session = ReturnType<typeof snmp.createSession>;
+export type Session = ReturnType<typeof snmp.createSession>;
 
 const authMap = {
   md5: snmp.AuthProtocols.md5,
@@ -57,7 +57,7 @@ const privMap = {
   aes256r: snmp.PrivProtocols.aes256r,
 } as const;
 
-type Credentials = Pick<SnmpProfile, "version" | "community" | "username" | "authProtocol" | "authKey" | "privProtocol" | "privKey" | "port">;
+export type Credentials = Pick<SnmpProfile, "version" | "community" | "username" | "authProtocol" | "authKey" | "privProtocol" | "privKey" | "port">;
 
 function openSession(ip: string, p: Credentials, timeout: number): Session {
   const common = { port: p.port, timeout, retries: 1, backoff: 1, idBitsSize: 32 as const };
@@ -83,7 +83,7 @@ function openSession(ip: string, p: Credentials, timeout: number): Session {
   return session;
 }
 
-async function withSession<T>(ip: string, p: Credentials, timeout: number, fn: (s: Session) => Promise<T>): Promise<T> {
+export async function withSession<T>(ip: string, p: Credentials, timeout: number, fn: (s: Session) => Promise<T>): Promise<T> {
   const session = openSession(ip, p, timeout);
   try {
     return await fn(session);
@@ -96,7 +96,7 @@ async function withSession<T>(ip: string, p: Credentials, timeout: number, fn: (
   }
 }
 
-function get(session: Session, oids: string[]): Promise<(snmp.Varbind | null)[]> {
+export function get(session: Session, oids: string[]): Promise<(snmp.Varbind | null)[]> {
   return new Promise((resolve, reject) => {
     session.get(oids, (error, varbinds) => {
       if (error) return reject(error);
@@ -109,7 +109,7 @@ function get(session: Session, oids: string[]): Promise<(snmp.Varbind | null)[]>
  * Walks one table column. Returns [index suffix after the column OID, value]. A timeout rejects: a
  * half-read table would look like ports or MACs that went away.
  */
-function walk(session: Session, oid: string, limit = 20000): Promise<[string, snmp.VarbindValue | undefined][]> {
+export function walk(session: Session, oid: string, limit = 20000): Promise<[string, snmp.VarbindValue | undefined][]> {
   const rows: [string, snmp.VarbindValue | undefined][] = [];
   return new Promise((resolve, reject) => {
     session.subtree(
@@ -128,7 +128,7 @@ function walk(session: Session, oid: string, limit = 20000): Promise<[string, sn
   });
 }
 
-const text = (v: unknown): string => (Buffer.isBuffer(v) ? v.toString("utf8").replace(/\0+$/, "").trim() : v === undefined || v === null ? "" : String(v));
+export const text = (v: unknown): string => (Buffer.isBuffer(v) ? v.toString("utf8").replace(/\0+$/, "").trim() : v === undefined || v === null ? "" : String(v));
 
 /** Counter64 arrives as a big-endian Buffer of up to 8 bytes; Counter32/Gauge as numbers. */
 export function toNumber(v: unknown): number | null {

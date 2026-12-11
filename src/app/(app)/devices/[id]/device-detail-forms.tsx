@@ -1,7 +1,9 @@
 "use client";
 
-import { useActionState, useEffect, useState, useTransition } from "react";
-import { backupNow, deleteDevice, forgetHostKey, forgetSshLogin, saveSshSettings, separateAddress, updateDevice, type FormState } from "@/app/(app)/actions";
+import Link from "next/link";
+import { useActionState, useEffect, useState, useTransition, type CSSProperties, type ReactNode } from "react";
+import { SSH_USE_LABELS, type SshUse } from "@/lib/ssh-uses";
+import { backupNow, deleteDevice, forgetHostKey, forgetSshLogin, hypervNow, saveSshSettings, separateAddress, updateDevice, type FormState } from "@/app/(app)/actions";
 import { DEVICE_KINDS } from "@/lib/kinds";
 import { kindLabels } from "@/lib/format";
 import { Button } from "@/components/interactive";
@@ -9,7 +11,7 @@ import { useConfirm } from "@/ui/dialog";
 import { Checkbox, Field, FormGrid, Input, TextArea } from "@/ui/form";
 import { Notice } from "@/ui/notice";
 import { Select, type SelectOption } from "@/ui/select";
-import { color, s, space } from "@/ui/theme";
+import { color, mix, radius, s, space } from "@/ui/theme";
 import { useToast } from "@/ui/toast";
 
 type DeviceSettings = { id: number; name: string; kind: string; monitored: boolean; notes: string; snmpProfileId: string };
@@ -105,63 +107,124 @@ export function SeparateAddress({ id, ip, name }: { id: number; ip: string; name
   );
 }
 
-type SshSettings = { port: number; username: string; hasPassword: boolean; hasKey: boolean; hasEnable: boolean; backupEnabled: boolean; backupCommands: string };
+type SshSettings = { port: number; username: string; hasPassword: boolean; hasKey: boolean; hasEnable: boolean; backupEnabled: boolean; backupCommands: string; hypervEnabled: boolean };
 
 const SAVED = "Saved. Leave empty to keep it.";
 
-/** SSH login and configuration backup settings for one device. Secrets are never sent back to the page. */
-export function SshSettingsForm({ id, ssh, defaultCommands }: { id: number; ssh: SshSettings; defaultCommands: string }) {
+const sectionLabel: CSSProperties = { ...s.eyebrow, color: color.muted, fontSize: "0.72rem", margin: 0 };
+const mono = { fontFamily: "ui-monospace, monospace" } as const;
+
+/** One thing the login is used for: a checkbox with a title and a line of explanation, and its own settings when on. */
+function UseToggle({ name, checked, onChange, title, children, settings }: { name: string; checked: boolean; onChange: (on: boolean) => void; title: string; children: ReactNode; settings?: ReactNode }) {
+  return (
+    <div style={{ border: `1px solid ${checked ? mix(color.accentStrong, 35) : color.border}`, borderRadius: radius.md, background: checked ? color.accentSoft : "transparent", transition: "background 120ms, border-color 120ms" }}>
+      <label style={{ display: "grid", gridTemplateColumns: "20px 1fr", gap: 10, alignItems: "start", padding: "12px 14px", cursor: "pointer" }}>
+        <input type="checkbox" name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ width: 18, height: 18, margin: "2px 0 0", accentColor: color.accent }} />
+        <span style={s.stack(2)}>
+          <strong style={{ color: color.ink, fontSize: "0.92rem" }}>{title}</strong>
+          <span style={{ ...s.small, fontSize: "0.85rem" }}>{children}</span>
+        </span>
+      </label>
+      {checked && settings ? <div style={{ ...s.stack(space.md), padding: "0 14px 14px 44px" }}>{settings}</div> : null}
+    </div>
+  );
+}
+
+/**
+ * SSH login for one device, and what it's used for. Uses that fit the device's type come first; the
+ * others wait under "More options" (still in the form, so saving never turns them off by accident).
+ * Secrets are never sent back to the page.
+ */
+export function SshSettingsForm({ id, ssh, defaultCommands, uses }: { id: number; ssh: SshSettings; defaultCommands: string; uses: { primary: SshUse[]; other: SshUse[] } }) {
   const [state, action, pending] = useActionState<FormState, FormData>(saveSshSettings.bind(null, id), null);
-  const [backup, setBackup] = useState(ssh.backupEnabled);
+  const [on, setOn] = useState<Record<SshUse, boolean>>({ backup: ssh.backupEnabled, hyperv: ssh.hypervEnabled });
   const toast = useToast();
   useEffect(() => {
     if (state?.ok) toast({ tone: "ok", message: state.ok });
   }, [state, toast]);
   const err = state?.fieldErrors ?? {};
   const v = state?.values;
+  const set = (u: SshUse) => (value: boolean) => setOn((cur) => ({ ...cur, [u]: value }));
+
+  const render = (u: SshUse) =>
+    u === "backup" ? (
+      <UseToggle
+        key={u}
+        name="backupEnabled"
+        checked={on.backup}
+        onChange={set("backup")}
+        title="Back up the configuration every day"
+        settings={
+          <>
+            <Field label="Commands" htmlFor="ssh-cmds" optional hint="One per line, run in order. Leave empty for the default shown.">
+              <TextArea id="ssh-cmds" name="backupCommands" rows={3} defaultValue={v?.backupCommands ?? ssh.backupCommands} placeholder={defaultCommands} style={{ ...mono, fontSize: "0.85rem" }} />
+            </Field>
+            <Field label="Enable password" htmlFor="ssh-enable" optional hint={ssh.hasEnable ? SAVED : "For Cisco-style CLIs that ask for one. Empty uses the login password."}>
+              <Input id="ssh-enable" name="enablePassword" type="password" autoComplete="off" placeholder={ssh.hasEnable ? "••••••••" : undefined} />
+            </Field>
+          </>
+        }
+      >
+        Saves the running configuration, and a new version only when something changed.
+      </UseToggle>
+    ) : (
+      <UseToggle key={u} name="hypervEnabled" checked={on.hyperv} onChange={set("hyperv")} title="List its Hyper-V virtual machines every 5 minutes">
+        Needs the Windows OpenSSH server and a login in the host&apos;s Hyper-V Administrators group.{" "}
+        <Link href="/settings/hyperv" style={{ color: color.link, fontWeight: 650 }}>
+          Setup script and guide
+        </Link>
+      </UseToggle>
+    );
+
   return (
-    <form action={action} noValidate style={s.stack(space.md)}>
+    <form action={action} noValidate style={s.stack(space.lg)}>
       {state?.error ? <Notice tone="bad">{state.error}</Notice> : null}
-      <FormGrid min={160}>
-        <Field label="Username" htmlFor="ssh-username" error={err.username}>
-          <Input id="ssh-username" name="username" defaultValue={v?.username ?? ssh.username} autoComplete="off" invalid={Boolean(err.username)} />
-        </Field>
-        <Field label="Password" htmlFor="ssh-password" error={err.password} hint={ssh.hasPassword ? SAVED : undefined} optional={ssh.hasKey}>
-          <Input id="ssh-password" name="password" type="password" autoComplete="new-password" placeholder={ssh.hasPassword ? "••••••••" : undefined} invalid={Boolean(err.password)} />
-        </Field>
-        <Field label="Port" htmlFor="ssh-port" error={err.port}>
-          <Input id="ssh-port" name="port" inputMode="numeric" defaultValue={v?.port ?? String(ssh.port)} invalid={Boolean(err.port)} />
-        </Field>
-      </FormGrid>
-      <details>
-        <summary style={{ cursor: "pointer", ...s.small, fontWeight: 650, color: color.link }}>Private key and enable password</summary>
-        <div style={{ ...s.stack(space.md), marginTop: space.md }}>
-          <Field label="Private key" htmlFor="ssh-key" optional error={err.privateKey} hint={ssh.hasKey ? SAVED : "OpenSSH or PEM format. Used instead of the password when set."}>
-            <TextArea id="ssh-key" name="privateKey" rows={4} placeholder={ssh.hasKey ? "Saved key" : "-----BEGIN OPENSSH PRIVATE KEY-----"} style={{ fontFamily: "ui-monospace, monospace", fontSize: "0.8rem" }} invalid={Boolean(err.privateKey)} />
+      <section style={s.stack(space.md)} aria-label="Login">
+        <h3 style={sectionLabel}>Login</h3>
+        <FormGrid min={160}>
+          <Field label="Username" htmlFor="ssh-username" error={err.username}>
+            <Input id="ssh-username" name="username" defaultValue={v?.username ?? ssh.username} autoComplete="off" invalid={Boolean(err.username)} />
           </Field>
-          <FormGrid min={200}>
+          <Field label="Password" htmlFor="ssh-password" error={err.password} hint={ssh.hasPassword ? SAVED : undefined} optional={ssh.hasKey}>
+            <Input id="ssh-password" name="password" type="password" autoComplete="new-password" placeholder={ssh.hasPassword ? "••••••••" : undefined} invalid={Boolean(err.password)} />
+          </Field>
+          <Field label="Port" htmlFor="ssh-port" error={err.port}>
+            <Input id="ssh-port" name="port" inputMode="numeric" defaultValue={v?.port ?? String(ssh.port)} invalid={Boolean(err.port)} />
+          </Field>
+        </FormGrid>
+        <details open={Boolean(err.privateKey)}>
+          <summary style={{ cursor: "pointer", ...s.small, fontWeight: 650, color: color.link }}>{ssh.hasKey ? "Private key (saved)" : "Use a private key instead"}</summary>
+          <div style={{ ...s.stack(space.md), marginTop: space.md }}>
+            <Field label="Private key" htmlFor="ssh-key" optional error={err.privateKey} hint={ssh.hasKey ? SAVED : "OpenSSH or PEM format. Used instead of the password when set."}>
+              <TextArea id="ssh-key" name="privateKey" rows={4} placeholder={ssh.hasKey ? "Saved key" : "-----BEGIN OPENSSH PRIVATE KEY-----"} style={{ ...mono, fontSize: "0.8rem" }} invalid={Boolean(err.privateKey)} />
+            </Field>
             <Field label="Key passphrase" htmlFor="ssh-passphrase" optional>
               <Input id="ssh-passphrase" name="passphrase" type="password" autoComplete="off" />
             </Field>
-            <Field label="Enable password" htmlFor="ssh-enable" optional hint={ssh.hasEnable ? SAVED : "For backups on Cisco-style CLIs. Empty uses the login password."}>
-              <Input id="ssh-enable" name="enablePassword" type="password" autoComplete="off" placeholder={ssh.hasEnable ? "••••••••" : undefined} />
-            </Field>
-          </FormGrid>
-        </div>
-      </details>
-      <label style={{ ...s.row(10), alignItems: "flex-start", cursor: "pointer" }}>
-        <input type="checkbox" name="backupEnabled" checked={backup} onChange={(e) => setBackup(e.target.checked)} style={{ width: 18, height: 18, marginTop: 2, accentColor: color.accent }} />
-        <span style={s.small}>
-          <strong style={{ color: color.ink }}>Back up the configuration every day.</strong> A new version is saved only when something changed.
-        </span>
-      </label>
-      {backup ? (
-        <Field label="Commands" htmlFor="ssh-cmds" optional hint="One per line, run in order. Leave empty for the default shown.">
-          <TextArea id="ssh-cmds" name="backupCommands" rows={3} defaultValue={v?.backupCommands ?? ssh.backupCommands} placeholder={defaultCommands} style={{ fontFamily: "ui-monospace, monospace", fontSize: "0.85rem" }} />
-        </Field>
-      ) : (
-        <input type="hidden" name="backupCommands" value={ssh.backupCommands} />
-      )}
+          </div>
+        </details>
+      </section>
+
+      {uses.primary.length ? (
+        <section style={s.stack(space.sm)} aria-label="Use this login to">
+          <h3 style={sectionLabel}>Use this login to</h3>
+          {uses.primary.map(render)}
+        </section>
+      ) : null}
+      {uses.other.length ? (
+        <details>
+          <summary style={{ cursor: "pointer", ...s.small, fontWeight: 650, color: color.link }}>
+            {uses.primary.length ? "More options" : "Other uses"}: {uses.other.map((u) => SSH_USE_LABELS[u].toLowerCase()).join(", ")}
+          </summary>
+          <div style={{ ...s.stack(space.sm), marginTop: space.sm }}>
+            <p style={{ ...s.small, fontSize: "0.85rem" }}>Not usual for this type of device. If the type is wrong, change it under Settings above.</p>
+            {uses.other.map(render)}
+          </div>
+        </details>
+      ) : null}
+      {/* Commands survive while backups are off (the field isn't shown then). */}
+      {on.backup ? null : <input type="hidden" name="backupCommands" value={ssh.backupCommands} />}
+
       <div>
         <Button type="submit" pending={pending}>
           {pending ? "Saving…" : "Save SSH settings"}
@@ -186,6 +249,25 @@ export function BackupNow({ id }: { id: number }) {
       }
     >
       {pending ? "Backing up…" : "Back up now"}
+    </Button>
+  );
+}
+
+export function HypervNow({ id }: { id: number }) {
+  const [pending, start] = useTransition();
+  const toast = useToast();
+  return (
+    <Button
+      variant="secondary"
+      pending={pending}
+      onClick={() =>
+        start(async () => {
+          const r = await hypervNow(id);
+          toast(r?.ok ? { tone: "ok", message: r.ok } : { tone: "bad", message: r?.error ?? "Couldn't list the VMs." });
+        })
+      }
+    >
+      {pending ? "Checking…" : "Refresh VMs"}
     </Button>
   );
 }
@@ -223,12 +305,18 @@ export function ForgetSshLogin({ id }: { id: number }) {
       <Button
         variant="ghost"
         pending={pending}
+        style={{ minHeight: 30, padding: "2px 10px", fontSize: "0.82rem" }}
         onClick={async () => {
-          const ok = await confirm({ title: "Remove the saved SSH login?", detail: "The username, password and key are deleted and backups stop. Saved configurations are kept.", confirmLabel: "Remove login", danger: true });
+          const ok = await confirm({
+            title: "Remove the saved SSH login?",
+            detail: "The username, password and key are deleted, and backups and Hyper-V VM listing stop. Saved configurations are kept.",
+            confirmLabel: "Remove login",
+            danger: true,
+          });
           if (ok) start(() => forgetSshLogin(id));
         }}
       >
-        Remove login
+        Remove
       </Button>
       {dialog}
     </>

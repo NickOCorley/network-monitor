@@ -42,18 +42,21 @@ export function TimeChart({
   failures,
   height = 220,
   label,
+  max: fixedMax,
 }: {
   times: number[];
   series: Series[];
   /** Value formatting (a function can't cross from a server component). */
-  unit: "ms" | "bps";
+  unit: "ms" | "bps" | "pct" | "celsius";
+  /** Fixed top of the scale (100 for percentages), instead of fitting the data. */
+  max?: number;
   /** Per-time count of failed checks; > 0 draws a marker on the baseline. */
   failures?: number[];
   height?: number;
   /** Accessible description of the chart. */
   label: string;
 }) {
-  const format = (v: number) => (unit === "ms" ? ms(v) : bps(v));
+  const format = (v: number) => (unit === "ms" ? ms(v) : unit === "bps" ? bps(v) : unit === "pct" ? `${Number(v.toFixed(v < 10 ? 1 : 0))}%` : `${Math.round(v)} °C`);
   const wrap = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(640);
   const [hover, setHover] = useState<number | null>(null);
@@ -78,7 +81,8 @@ export function TimeChart({
   const t1 = times[times.length - 1]!;
   const longRange = t1 - t0 > 36 * 3600_000;
   // Four gridline steps of a round size (1, 2, 2.5, 5 × 10ⁿ), so every tick label is a round number.
-  const step = niceMax((Math.max(0, ...series.flatMap((x) => x.values.filter((v): v is number => v !== null))) * 1.05) / 4);
+  const dataMax = Math.max(0, ...series.flatMap((x) => x.values.filter((v): v is number => v !== null)));
+  const step = fixedMax && dataMax <= fixedMax ? fixedMax / 4 : niceMax((dataMax * 1.05) / 4);
   const max = step * 4;
   const innerW = Math.max(10, width - PAD.l - PAD.r);
   const innerH = height - PAD.t - PAD.b;

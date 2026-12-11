@@ -4,7 +4,7 @@
  * pending migrations on boot.
  */
 import { sql } from "drizzle-orm";
-import { bigint, boolean, index, integer, pgTable, real, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, boolean, doublePrecision, index, integer, pgTable, real, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 import type { DeviceKind } from "../lib/kinds";
 
@@ -13,7 +13,7 @@ export { DEVICE_KINDS, type DeviceKind } from "../lib/kinds";
 const tz = { withTimezone: true } as const;
 
 export type DeviceStatus = "up" | "down" | "unknown";
-export type DeviceSource = "scan" | "manual" | "ad" | "unifi" | "snmp";
+export type DeviceSource = "scan" | "manual" | "ad" | "unifi" | "snmp" | "hyperv";
 
 /** Networks to sweep for new devices. */
 export const subnets = pgTable("subnets", {
@@ -170,6 +170,52 @@ export const interfaceSamples = pgTable(
   (t) => [index().on(t.interfaceId, t.at), index().on(t.at)],
 );
 
+export type MetricGroup = "cpu" | "memory" | "swap" | "filesystem" | "disk" | "raid" | "volume" | "fan" | "temperature";
+export type MetricUnit = "%" | "C" | "rpm";
+export type MetricStatus = "ok" | "warn" | "bad" | "unknown";
+
+/**
+ * SNMP health readings beyond interfaces (HOST-RESOURCES, UCD, vendor MIBs such as QNAP's): the
+ * latest value of each, one row per thing measured. Capacity metrics (memory, volumes) keep the
+ * percent used in `value` and the sizes in `used`/`total` bytes.
+ */
+export const deviceMetrics = pgTable(
+  "device_metrics",
+  {
+    id: serial().primaryKey(),
+    deviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    /** Stable within the device across polls: "cpu", "memory", "disk:<serial>", "volume:data". */
+    key: text().notNull(),
+    group: text().$type<MetricGroup>().notNull(),
+    label: text().notNull(),
+    /** Model, RAID level, mount point: shown under the label. */
+    detail: text().notNull().default(""),
+    value: doublePrecision(),
+    unit: text().$type<MetricUnit>(),
+    used: doublePrecision(),
+    total: doublePrecision(),
+    status: text().$type<MetricStatus>().notNull().default("unknown"),
+    /** What the device itself says ("Good", "Ready", "Abnormal"). */
+    statusText: text().notNull().default(""),
+    polledAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex().on(t.deviceId, t.key)],
+);
+
+export const metricSamples = pgTable(
+  "metric_samples",
+  {
+    metricId: integer()
+      .notNull()
+      .references(() => deviceMetrics.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    value: doublePrecision().notNull(),
+  },
+  (t) => [index().on(t.metricId, t.at), index().on(t.at)],
+);
+
 /** MAC addresses learned on switch ports (BRIDGE-MIB / Q-BRIDGE-MIB). Replaced on every walk. */
 export const fdbEntries = pgTable(
   "fdb_entries",
@@ -194,7 +240,7 @@ export const events = pgTable(
     deviceId: integer().references(() => devices.id, { onDelete: "set null" }),
     /** Device name at the time, so the log still reads well after a device is deleted. */
     label: text().notNull().default(""),
-    type: text().$type<"down" | "up" | "new" | "changed" | "job" | "access">().notNull(),
+    type: text().$type<"down" | "up" | "new" | "changed" | "job" | "access" | "health">().notNull(),
     severity: text().$type<"info" | "ok" | "warn" | "bad">().notNull().default("info"),
     message: text().notNull(),
   },
@@ -269,8 +315,65 @@ export const deviceSsh = pgTable("device_ssh", {
   lastBackupAt: timestamp(tz),
   lastBackupOk: boolean(),
   lastBackupMessage: text(),
+  /** Hyper-V host: list its virtual machines over SSH (PowerShell Get-VM) on the hyperv job. */
+  hypervEnabled: boolean().notNull().default(false),
+  lastHypervAt: timestamp(tz),
+  lastHypervOk: boolean(),
+  lastHypervMessage: text(),
   updatedAt: timestamp(tz).notNull().defaultNow(),
 });
+
+export type VmState = "running" | "off" | "saved" | "paused" | "starting" | "stopping" | "saving" | "pausing" | "resuming" | "other";
+
+/**
+ * Virtual machines reported by Hyper-V hosts (Get-VM over SSH). One row per VM per host, keyed by
+ * the VM's GUID, so a renamed VM keeps its row. A VM that moves to another host (live migration)
+ * gets a row there and its old one is removed on the old host's next poll.
+ */
+export const virtualMachines = pgTable(
+  "virtual_machines",
+  {
+    id: serial().primaryKey(),
+    hostDeviceId: integer()
+      .notNull()
+      .references(() => devices.id, { onDelete: "cascade" }),
+    /** Hyper-V VM GUID. */
+    vmId: text().notNull(),
+    name: text().notNull(),
+    state: text().$type<VmState>().notNull().default("other"),
+    /** What Hyper-V calls the state ("Running", "Off", "Saved"…). */
+    stateText: text().notNull().default(""),
+    /** "Operating normally", "Ok", or a problem the host reports. */
+    status: text().notNull().default(""),
+    uptimeSec: bigint({ mode: "number" }),
+    cpuCount: integer(),
+    /** Percent of the VM's virtual processors in use, as Hyper-V averages it. */
+    cpuUsage: real(),
+    memoryAssigned: bigint({ mode: "number" }),
+    memoryStartup: bigint({ mode: "number" }),
+    memoryDemand: bigint({ mode: "number" }),
+    dynamicMemory: boolean(),
+    generation: integer(),
+    version: text(),
+    /** Integration services heartbeat: "OkApplicationsHealthy", "LostCommunication", "NoContact"… Null when it's off. */
+    heartbeat: text(),
+    /** Replication health: "Normal", "Warning", "Critical", or "NotApplicable". */
+    replication: text(),
+    checkpoints: integer(),
+    /** Total size of the virtual hard disk files, and what they can grow to. */
+    diskBytes: bigint({ mode: "number" }),
+    diskMaxBytes: bigint({ mode: "number" }),
+    macs: text().array().notNull().default(sql`'{}'::text[]`),
+    ips: text().array().notNull().default(sql`'{}'::text[]`),
+    switches: text().array().notNull().default(sql`'{}'::text[]`),
+    notes: text().notNull().default(""),
+    /** The device in the inventory that is this VM, matched by MAC or IP. */
+    guestDeviceId: integer().references(() => devices.id, { onDelete: "set null" }),
+    firstSeenAt: timestamp(tz).notNull().defaultNow(),
+    seenAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex().on(t.hostDeviceId, t.vmId), index().on(t.guestDeviceId)],
+);
 
 /** Saved configurations: a new row only when the configuration changed. */
 export const configBackups = pgTable(
@@ -344,6 +447,45 @@ export const internetOutages = pgTable(
   (t) => [index().on(t.startedAt)],
 );
 
+export type EventType = (typeof events.$inferSelect)["type"];
+export type EventSeverity = (typeof events.$inferSelect)["severity"];
+export type ChannelFormat = "json" | "teams" | "slack" | "text";
+
+/**
+ * Where notifications go: an email list (sent through the SMTP server in Settings → Notifications)
+ * or a webhook. The notify job reads new rows from the event log, keeps the ones this channel wants,
+ * and sends them as one message. lastEventId is how far it has read, so nothing is sent twice and a
+ * failed send is retried with everything that piled up in the meantime.
+ */
+export const notificationChannels = pgTable("notification_channels", {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+  kind: text().$type<"email" | "webhook">().notNull(),
+  /** Email: addresses, comma separated. */
+  recipients: text().notNull().default(""),
+  /** Webhook: the URL, encrypted (Teams and Slack URLs carry their own secret). */
+  url: text(),
+  /** Webhook: the body to send. */
+  format: text().$type<ChannelFormat>().notNull().default("json"),
+  /** Event types to send. */
+  types: text().array().$type<EventType[]>().notNull().default(sql`'{down,up,health}'::text[]`),
+  /** Lowest severity to send: "info" sends everything, recoveries included; "warn" problems only; "bad" serious problems only. */
+  minSeverity: text().$type<"info" | "warn" | "bad">().notNull().default("info"),
+  /** Wait this long after the first event so a burst (a switch going down) goes out as one message. */
+  groupSec: integer().notNull().default(60),
+  enabled: boolean().notNull().default(true),
+  lastEventId: integer().notNull().default(0),
+  lastSentAt: timestamp(tz),
+  lastAttemptAt: timestamp(tz),
+  lastOk: boolean(),
+  lastError: text(),
+  /** Failed sends in a row: retries back off from 1 to 15 minutes. */
+  failures: integer().notNull().default(0),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+});
+
+export type NotificationChannel = typeof notificationChannels.$inferSelect;
+
 export type InternetTarget = typeof internetTargets.$inferSelect;
 export type InternetOutage = typeof internetOutages.$inferSelect;
 
@@ -355,3 +497,5 @@ export type SnmpProfile = typeof snmpProfiles.$inferSelect;
 export type Interface = typeof interfaces.$inferSelect;
 export type Event = typeof events.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
+export type DeviceMetric = typeof deviceMetrics.$inferSelect;
+export type VirtualMachine = typeof virtualMachines.$inferSelect;

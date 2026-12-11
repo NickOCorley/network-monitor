@@ -4,23 +4,27 @@ import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { configBackups, deviceSsh, devices, events, fdbEntries, interfaces, snmpProfiles, subnets, type Device, type Interface } from "@/db/schema";
+import { configBackups, deviceMetrics, deviceSsh, devices, events, fdbEntries, interfaces, snmpProfiles, subnets, virtualMachines, type Device, type Interface } from "@/db/schema";
+import { VirtualMachines, VmStateBadge } from "@/components/virtual-machines";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Empty, Facts, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { KindLabel, KindTile } from "@/components/device-icon";
 import { RowLink, HoverRow } from "@/components/interactive";
 import { EventList } from "@/components/event-list";
 import { TimeChart } from "@/components/time-chart";
+import { InterfaceTraffic } from "@/components/interface-traffic";
+import { DeviceHealth } from "@/components/device-health";
 import { requireUser } from "@/lib/auth";
-import { bps, duration, kindLabels, ms, speed, timeAgo } from "@/lib/format";
+import { duration, kindLabels, ms, timeAgo } from "@/lib/format";
 import { ipSortKey, vendorFromMac } from "@/lib/net";
 import { SwitchPorts, type PortAttachments, type PortInfo } from "@/components/switch-ports";
 import { displayName } from "@/poller/inventory";
 import { Badge } from "@/ui/components";
 import { color, s, space } from "@/ui/theme";
 import { defaultBackupCommands } from "@/lib/ssh";
+import { sshPanelTitle, sshUsesFor } from "@/lib/ssh-uses";
 import { Button } from "@/components/interactive";
-import { BackupNow, DeleteDevice, EditDevice, ForgetHostKey, ForgetSshLogin, SeparateAddress, SshSettingsForm } from "./device-detail-forms";
+import { BackupNow, DeleteDevice, EditDevice, ForgetHostKey, ForgetSshLogin, HypervNow, SeparateAddress, SshSettingsForm } from "./device-detail-forms";
 
 type Params = { id: string };
 type Search = { range?: string; if?: string; ifs?: string };
@@ -71,6 +75,16 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
       .limit(30),
   ]);
   const hasLogin = Boolean(ssh?.username && (ssh.password || ssh.privateKey));
+  // What SSH is for on this type of device (backups for network gear, VMs for Hyper-V hosts…).
+  const sshUses = sshUsesFor(d, { backup: ssh?.backupEnabled, hyperv: ssh?.hypervEnabled });
+
+  // Hyper-V: this device's VMs if it's a host, and its VM record if it's a guest.
+  const [vms, asGuest] = await Promise.all([
+    db().select().from(virtualMachines).where(eq(virtualMachines.hostDeviceId, id)),
+    db().select({ vm: virtualMachines, host: devices }).from(virtualMachines).innerJoin(devices, eq(virtualMachines.hostDeviceId, devices.id)).where(eq(virtualMachines.guestDeviceId, id)),
+  ]);
+  const guestIds = [...new Set(vms.map((v) => v.guestDeviceId).filter((x): x is number => x !== null))];
+  const guestNames = new Map(guestIds.length ? (await db().select().from(devices).where(inArray(devices.id, guestIds))).map((g) => [g.id, displayName(g)]) : []);
   const portView = d.kind === "switch" ? await switchPortView(d, ifs, attached) : null;
   const otherAddresses = await db()
     .select({ id: devices.id, ip: devices.ip, cidr: subnets.cidr, subnetName: subnets.name })
@@ -104,10 +118,36 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         group by 1 order by 1`)) as unknown as { t: string; in: number | null; out: number | null }[])
     : [];
 
+  // Health readings (CPU, memory, disks, volumes…) and their history for the two health charts.
+  const metrics = await db().select().from(deviceMetrics).where(eq(deviceMetrics.deviceId, id)).orderBy(asc(deviceMetrics.group), asc(deviceMetrics.id));
+  const usageMetrics = metrics.filter((m) => m.group === "cpu" || m.group === "memory");
+  // System temperature first, then disks; the chart has six colors.
+  const tempMetrics = [...metrics.filter((m) => m.group === "temperature"), ...metrics.filter((m) => m.group === "disk" && m.value !== null)].slice(0, 6);
+  const chartIds = [...usageMetrics, ...tempMetrics].map((m) => m.id);
+  const metricRows = chartIds.length
+    ? ((await db().execute(sql`
+        select metric_id as id, extract(epoch from date_bin(${range.bucket}::interval, at, timestamptz '2000-01-01'))::bigint * 1000 as t, avg(value) as v
+        from metric_samples where metric_id in ${sql.raw(`(${chartIds.join(",")})`)} and at > ${since}
+        group by 1, 2 order by 2`)) as unknown as { id: number; t: string; v: number }[])
+    : [];
+  const healthChart = (list: typeof metrics) => {
+    const ids = new Set(list.map((m) => m.id));
+    const rows = metricRows.filter((r) => ids.has(Number(r.id)));
+    const times = [...new Set(rows.map((r) => Number(r.t)))].sort((a, b) => a - b);
+    const at = new Map(times.map((t, i) => [t, i]));
+    const series = list.map((m) => {
+      const values: (number | null)[] = times.map(() => null);
+      for (const r of rows) if (Number(r.id) === m.id) values[at.get(Number(r.t))!] = Number(r.v);
+      return { name: m.label, values };
+    });
+    return { times, series: times.length ? series : [] };
+  };
+
   const name = displayName(d);
   const rangeLink = (k: keyof typeof RANGES) => `/devices/${id}?range=${k}${sp.if ? `&if=${sp.if}` : ""}${sp.ifs === "all" ? "&ifs=all" : ""}`;
   const spare = ifs.filter(isSpare).length;
-  const listedIfs = sp.ifs === "all" ? ifs : ifs.filter((i) => !isSpare(i));
+  // A hidden interface picked by URL stays listed, so the list always shows what the chart is for.
+  const listedIfs = sp.ifs === "all" ? ifs : ifs.filter((i) => !isSpare(i) || i.id === chosenIf?.id);
   const spareLink = `/devices/${id}?range=${rangeKey}${sp.if ? `&if=${sp.if}` : ""}${sp.ifs === "all" ? "" : "&ifs=all"}`;
 
   return (
@@ -169,6 +209,24 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
                   </span>
                 ) : null,
               ],
+              [
+                "Hyper-V",
+                asGuest.length ? (
+                  <ul key="vm" style={{ listStyle: "none", margin: 0, padding: 0, ...s.stack(4) }}>
+                    {asGuest.map(({ vm, host }) => (
+                      <li key={vm.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "2px 8px" }}>
+                        <span>
+                          VM <strong>{vm.name}</strong> on{" "}
+                          <Link href={`/devices/${host.id}`} style={{ color: color.link }}>
+                            {displayName(host)}
+                          </Link>
+                        </span>
+                        <VmStateBadge state={vm.state} stateText={vm.stateText} />
+                      </li>
+                    ))}
+                  </ul>
+                ) : null,
+              ],
               ["Found by", <Sources key="src" sources={d.sources} />],
               ["First seen", d.firstSeenAt.toLocaleString()],
               ["Last seen", d.lastSeenAt ? `${timeAgo(d.lastSeenAt, now)} (${d.lastSeenAt.toLocaleString()})` : "Never answered"],
@@ -192,6 +250,31 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         <SwitchPorts units={portView.units} hiddenUnits={portView.hiddenUnits} lags={portView.lags} attachments={portView.attachments} />
       ) : null}
 
+      {ssh?.hypervEnabled || vms.length ? (
+        <Panel
+          id="vms"
+          title={`Virtual machines${vms.length ? ` (${vms.filter((v) => v.state === "running").length} of ${vms.length} running)` : ""}`}
+          actions={hasLogin && ssh?.hypervEnabled ? <HypervNow id={id} /> : null}
+          pad={false}
+        >
+          {vms.length ? (
+            <VirtualMachines vms={vms} guestNames={guestNames} />
+          ) : (
+            <Empty title={ssh?.lastHypervAt ? (ssh.lastHypervOk ? "This host has no virtual machines" : "Couldn't list the virtual machines") : "Waiting for the first VM list"}>
+              {ssh?.lastHypervAt && !ssh.lastHypervOk ? ssh.lastHypervMessage : "The list is read over SSH every 5 minutes."}{" "}
+              <Link href="/settings/hyperv" style={{ color: color.link, fontWeight: 650 }}>
+                {ssh?.lastHypervAt && !ssh.lastHypervOk ? "Troubleshooting" : "Setup guide"}
+              </Link>
+            </Empty>
+          )}
+          {vms.length && ssh?.lastHypervAt ? (
+            <p style={{ ...s.small, margin: 0, padding: "10px 14px", color: ssh.lastHypervOk ? color.muted : color.bad }}>
+              {ssh.lastHypervOk ? `Updated ${timeAgo(ssh.lastHypervAt, now)}.` : `Last update failed ${timeAgo(ssh.lastHypervAt, now)}: ${ssh.lastHypervMessage} Showing the list from ${timeAgo(vms[0]!.seenAt, now)}.`}
+            </p>
+          ) : null}
+        </Panel>
+      ) : null}
+
       <Panel
         title={`Response time · last ${range.label}`}
         actions={
@@ -211,7 +294,8 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
       </Panel>
 
       <Panel
-        title="SSH and configuration backups"
+        id="ssh"
+        title={sshPanelTitle(sshUses.primary)}
         actions={
           <div style={s.row(space.sm)}>
             {hasLogin && ssh?.backupEnabled ? <BackupNow id={id} /> : null}
@@ -228,7 +312,20 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
           <div style={s.stack(space.md)}>
             <Facts
               items={[
-                ["Login", hasLogin ? <span key="l"><span style={mono}>{ssh!.username}</span>{ssh!.port !== 22 ? ` · port ${ssh!.port}` : ""} · {ssh!.privateKey ? "key" : "password"}</span> : <span key="l" style={{ color: color.muted }}>Not saved. The terminal asks each time.</span>],
+                [
+                  "Login",
+                  hasLogin ? (
+                    <span key="l" style={{ ...s.row(6), flexWrap: "wrap" }}>
+                      <span>
+                        <span style={mono}>{ssh!.username}</span>
+                        {ssh!.port !== 22 ? ` · port ${ssh!.port}` : ""} · {ssh!.privateKey ? "key" : "password"}
+                      </span>
+                      <ForgetSshLogin id={id} />
+                    </span>
+                  ) : (
+                    <span key="l" style={{ color: color.muted }}>Not saved. The terminal asks each time.</span>
+                  ),
+                ],
                 [
                   "Host key",
                   ssh?.hostKey ? (
@@ -240,35 +337,21 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
                     <span key="h" style={{ color: color.muted }}>Saved on the first connection</span>
                   ),
                 ],
-                [
-                  "Backups",
-                  ssh?.backupEnabled ? (
-                    <span key="b">
-                      Every day
-                      {ssh.lastBackupAt ? (
-                        <span style={{ display: "block", color: ssh.lastBackupOk ? color.muted : color.bad }}>
-                          {ssh.lastBackupOk ? "Last run" : "Failed"} {timeAgo(ssh.lastBackupAt, now)}: {ssh.lastBackupMessage}
-                        </span>
-                      ) : (
-                        <span style={{ display: "block", color: color.muted }}>Waiting for the first run</span>
-                      )}
-                    </span>
-                  ) : (
-                    <span key="b" style={{ color: color.muted }}>Off</span>
-                  ),
-                ],
+                // One status line per use that fits this device (or is on anyway), in the form's order.
+                ...sshUses.primary.map((u): [string, ReactNode] =>
+                  u === "backup"
+                    ? ["Backups", <UseStatus key="b" on={Boolean(ssh?.backupEnabled)} schedule="Every day" at={ssh?.lastBackupAt} ok={ssh?.lastBackupOk} message={ssh?.lastBackupMessage} now={now} />]
+                    : ["Hyper-V VMs", <UseStatus key="hv" on={Boolean(ssh?.hypervEnabled)} schedule="Every 5 minutes" at={ssh?.lastHypervAt} ok={ssh?.lastHypervOk} message={ssh?.lastHypervMessage} now={now} />],
+                ),
               ]}
             />
-            {hasLogin ? (
-              <div>
-                <ForgetSshLogin id={id} />
-              </div>
-            ) : null}
+            {sshUses.primary.length === 0 ? <p style={{ ...s.small, fontSize: "0.85rem" }}>A saved login is used by the terminal, so it doesn&apos;t ask each time.</p> : null}
           </div>
           <SshSettingsForm
             id={id}
+            uses={sshUses}
             defaultCommands={defaultBackupCommands(d)}
-            ssh={{ port: ssh?.port ?? 22, username: ssh?.username ?? "", hasPassword: Boolean(ssh?.password), hasKey: Boolean(ssh?.privateKey), hasEnable: Boolean(ssh?.enablePassword), backupEnabled: ssh?.backupEnabled ?? false, backupCommands: ssh?.backupCommands ?? "" }}
+            ssh={{ port: ssh?.port ?? 22, username: ssh?.username ?? "", hasPassword: Boolean(ssh?.password), hasKey: Boolean(ssh?.privateKey), hasEnable: Boolean(ssh?.enablePassword), backupEnabled: ssh?.backupEnabled ?? false, backupCommands: ssh?.backupCommands ?? "", hypervEnabled: ssh?.hypervEnabled ?? false }}
           />
         </div>
       </Panel>
@@ -336,62 +419,42 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         </Panel>
       ) : null}
 
-      {chosenIf ? (
-        <Panel title={`Traffic · ${chosenIf.name}${chosenIf.alias ? ` (${chosenIf.alias})` : ""} · last ${range.label}`} actions={<RangeTabs current={rangeKey} href={rangeLink} />}>
-          <TimeChart
-            label={`Inbound and outbound traffic on ${chosenIf.name} over the last ${range.label}`}
-            times={traffic.map((r) => Number(r.t))}
-            series={[
-              { name: "In", values: traffic.map((r) => (r.in === null ? null : Number(r.in))) },
-              { name: "Out", values: traffic.map((r) => (r.out === null ? null : Number(r.out))) },
-            ]}
-            unit="bps"
-          />
+      {metrics.length ? (
+        <Panel id="health" title="Health" actions={<RangeTabs current={rangeKey} href={rangeLink} />}>
+          <DeviceHealth metrics={metrics} usage={healthChart(usageMetrics)} temps={healthChart(tempMetrics)} rangeLabel={range.label} />
         </Panel>
       ) : null}
 
       {ifs.length ? (
-        <Panel title={`Interfaces (${listedIfs.length})`} pad={false}>
-          <TableWrap>
-            <thead>
-              <tr>
-                <th style={th}>Interface</th>
-                <th style={th}>Description</th>
-                <th style={th}>Link</th>
-                <th style={th}>Speed</th>
-                <th style={{ ...th, textAlign: "right" }}>In</th>
-                <th style={{ ...th, textAlign: "right" }}>Out</th>
-                <th style={{ ...th, textAlign: "right" }}>Errors</th>
-              </tr>
-            </thead>
-            <tbody>
-              {listedIfs.map((i) => (
-                <tr key={i.id} style={i.id === chosenIf?.id ? { background: color.accentSoft } : undefined}>
-                  <td style={td}>
-                    <RowLink href={`/devices/${id}?range=${rangeKey}&if=${i.id}${sp.ifs === "all" ? "&ifs=all" : ""}`} scroll={false}>
-                      {i.name || `if${i.ifIndex}`}
-                    </RowLink>
-                  </td>
-                  <td style={{ ...td, fontSize: "0.86rem" }}>{i.alias || (i.descr !== i.name ? i.descr : "")}</td>
-                  <td style={td}>
-                    {i.adminUp === false ? <Badge>Disabled</Badge> : i.operUp ? <Badge tone="ok">Up</Badge> : <Badge tone="neutral">Down</Badge>}
-                  </td>
-                  <td style={{ ...td, whiteSpace: "nowrap" }}>{i.operUp ? speed(i.speedMbps) : "—"}</td>
-                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{bps(i.inBps)}</td>
-                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{bps(i.outBps)}</td>
-                  <td style={{ ...td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{(i.inErrors ?? 0) + (i.outErrors ?? 0) || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </TableWrap>
-          {spare ? (
-            <p style={{ ...s.small, fontSize: "0.84rem", padding: "10px 18px", borderTop: `1px solid ${color.border}` }}>
-              {sp.ifs === "all" ? "Including" : "Hiding"} {spare} unused interface{spare === 1 ? "" : "s"} (port channels and tunnels).{" "}
-              <Link href={spareLink} scroll={false} style={{ color: color.accentStrong }}>
-                {sp.ifs === "all" ? "Hide them" : "Show them"}
-              </Link>
-            </p>
-          ) : null}
+        <Panel id="traffic" title={`Interface traffic · last ${range.label}`} actions={<RangeTabs current={rangeKey} href={rangeLink} />} pad={false}>
+          <InterfaceTraffic
+            rows={listedIfs.map((i) => ({
+              id: i.id,
+              name: i.name || `if${i.ifIndex}`,
+              alias: i.alias || (i.descr && i.descr !== i.name ? i.descr : ""),
+              up: Boolean(i.operUp),
+              adminUp: i.adminUp !== false,
+              speedMbps: i.speedMbps,
+              inBps: i.inBps,
+              outBps: i.outBps,
+              errors: (i.inErrors ?? 0) + (i.outErrors ?? 0),
+            }))}
+            chosenId={chosenIf?.id ?? null}
+            hrefFor={Object.fromEntries(listedIfs.map((i) => [i.id, `/devices/${id}?range=${rangeKey}&if=${i.id}${sp.ifs === "all" ? "&ifs=all" : ""}`]))}
+            spare={spare ? { count: spare, shown: sp.ifs === "all", href: spareLink } : null}
+          >
+            {chosenIf ? (
+              <TimeChart
+                label={`Inbound and outbound traffic on ${chosenIf.name} over the last ${range.label}`}
+                times={traffic.map((r) => Number(r.t))}
+                series={[
+                  { name: "In", values: traffic.map((r) => (r.in === null ? null : Number(r.in))) },
+                  { name: "Out", values: traffic.map((r) => (r.out === null ? null : Number(r.out))) },
+                ]}
+                unit="bps"
+              />
+            ) : null}
+          </InterfaceTraffic>
         </Panel>
       ) : null}
 
@@ -430,6 +493,17 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         {log.length ? <EventList events={log} now={now} showDevice={false} /> : <Empty title="Nothing has happened to this device yet" />}
       </Panel>
     </Page>
+  );
+}
+
+/** "Every day · Last run 2 h ago: …", "Failed …", or "Off". */
+function UseStatus({ on, schedule, at, ok, message, now }: { on: boolean; schedule: string; at: Date | null | undefined; ok: boolean | null | undefined; message: string | null | undefined; now: number }) {
+  if (!on) return <span style={{ color: color.muted }}>Off</span>;
+  return (
+    <span>
+      {schedule}
+      <span style={{ display: "block", color: at && !ok ? color.bad : color.muted }}>{at ? `${ok ? "Last run" : "Failed"} ${timeAgo(at, now)}: ${message ?? ""}` : "Waiting for the first run"}</span>
+    </span>
   );
 }
 

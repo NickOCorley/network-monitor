@@ -4,7 +4,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, localUsers, snmpProfiles, subnets, type DeviceKind } from "@/db/schema";
+import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, localUsers, notificationChannels, snmpProfiles, subnets, virtualMachines, type ChannelFormat, type DeviceKind, type EventType, type NotificationChannel } from "@/db/schema";
 import { endSession, forgetEpoch, requireUser, startSession } from "@/lib/auth";
 import { hashPassword, passwordProblem, verifyPassword } from "@/lib/passwords";
 import { readStatus, requestCheck, requestInstall } from "@/lib/updates";
@@ -15,6 +15,8 @@ import { config } from "@/lib/config";
 import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { encrypt, saveSettings } from "@/lib/settings-store";
+import { deliver, testEvents, verifySmtp } from "@/lib/notify";
+import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, parseRecipients, SEVERITY_OPTIONS } from "@/lib/notify-options";
 import { backupDevice } from "@/lib/ssh";
 import { installCertificate, makeSelfSigned, parseNames } from "@/lib/tls";
 import { fetchComputers } from "@/poller/ad";
@@ -22,6 +24,8 @@ import { fetchUnifi } from "@/poller/unifi";
 import { addRecommendedTargets, validTarget } from "@/poller/internet";
 import { clearSubnetCache, displayName, logEvent, releaseOrphanAddresses, subnetFor, upsertDevice } from "@/poller/inventory";
 import { getSystem } from "@/poller/snmp";
+import { pollHypervHost } from "@/poller/hyperv";
+import { latestEventId } from "@/poller/notify";
 
 /** `values` echoes what was submitted so a form that fails validation keeps what the user typed. */
 export type FormState = { ok?: string; error?: string; fieldErrors?: Record<string, string>; values?: Record<string, string> } | null;
@@ -294,6 +298,17 @@ function validateSetting(key: string, value: string): string | null {
     case "AD_COMPUTER_FILTER":
       if (!value.startsWith("(") || !value.endsWith(")")) return "LDAP filters are wrapped in parentheses, like (operatingSystem=*Server*).";
       break;
+    case "SMTP_HOST":
+      if (!/^[a-z0-9.-]+$/i.test(value)) return "Enter a host name or IP address, without https:// or a port.";
+      break;
+    case "SMTP_FROM": {
+      const address = /<([^>]+)>\s*$/.exec(value)?.[1] ?? value;
+      if (!EMAIL_RE.test(address.trim())) return "Enter an address like netmon@corp.example.com, or Network Monitor <netmon@corp.example.com>.";
+      break;
+    }
+    case "PORTAL_URL":
+      if (!/^https?:\/\/[^\s/]+(:\d+)?\/?$/i.test(value)) return "Enter the address you open the portal at, like https://netmon.corp.example.com:8080.";
+      break;
   }
   return null;
 }
@@ -351,6 +366,15 @@ export async function saveSettingsSection(section: SettingSection, _: FormState,
     }
     if (configured) await requestJob(section);
   }
+  if (section === "notify" && testing) {
+    if (!config.smtp.configured) return { error: "Saved, but the SMTP server and From address are both needed to send email.", values };
+    try {
+      await verifySmtp();
+      return { ok: `Saved. Connected to ${config.smtp.host}:${config.smtp.port}${config.smtp.user ? ` and signed in as ${config.smtp.user}` : ""}. Use Send test on an email destination to check delivery.`, values };
+    } catch (err) {
+      return { error: `Saved, but the connection test failed: ${(err as Error).message}`, values };
+    }
+  }
   return { ok: "Saved. Changes apply within a few seconds.", values };
 }
 
@@ -368,6 +392,7 @@ export async function saveSshSettings(id: number, _: FormState, fd: FormData): P
   const passphrase = String(fd.get("passphrase") ?? "");
   const enablePassword = String(fd.get("enablePassword") ?? "");
   const backupEnabled = fd.get("backupEnabled") === "on";
+  const hypervEnabled = fd.get("hypervEnabled") === "on";
   const backupCommands = String(fd.get("backupCommands") ?? "")
     .split("\n")
     .map((l) => l.trim())
@@ -376,14 +401,16 @@ export async function saveSshSettings(id: number, _: FormState, fd: FormData): P
   if (privateKey && !/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey)) fieldErrors.privateKey = "Paste the whole key, including the BEGIN and END lines.";
   const existing = (await db().select().from(deviceSsh).where(eq(deviceSsh.deviceId, id)).limit(1))[0];
   const hasSecret = Boolean(password || privateKey || existing?.password || existing?.privateKey);
-  if (backupEnabled && !username) fieldErrors.username = "Backups need a username.";
-  else if (backupEnabled && !hasSecret) fieldErrors.password = "Backups need a password or a private key.";
+  const needs = backupEnabled ? "Backups need" : "Listing Hyper-V VMs needs";
+  if ((backupEnabled || hypervEnabled) && !username) fieldErrors.username = `${needs} a username.`;
+  else if ((backupEnabled || hypervEnabled) && !hasSecret) fieldErrors.password = `${needs} a password or a private key.`;
   if (Object.keys(fieldErrors).length) return { fieldErrors, values: echo(fd, ["password", "privateKey", "passphrase", "enablePassword"]) };
 
   const set = {
     port,
     username,
     backupEnabled,
+    hypervEnabled,
     backupCommands,
     updatedAt: new Date(),
     ...(password ? { password: encrypt(password) } : {}),
@@ -392,9 +419,15 @@ export async function saveSshSettings(id: number, _: FormState, fd: FormData): P
   };
   await db().insert(deviceSsh).values({ deviceId: id, ...set }).onConflictDoUpdate({ target: deviceSsh.deviceId, set });
   // First backup right away instead of waiting for tomorrow's run.
-  if (backupEnabled && !existing?.lastBackupAt) await requestJob("config-backup");
+  const firstBackup = backupEnabled && !existing?.lastBackupAt;
+  if (firstBackup) await requestJob("config-backup");
+  // Hyper-V newly turned on: list the VMs now. Turned off: forget them.
+  const hypervOn = hypervEnabled && !existing?.hypervEnabled;
+  if (hypervOn) await requestJob("hyperv");
+  if (!hypervEnabled && existing?.hypervEnabled) await db().delete(virtualMachines).where(eq(virtualMachines.hostDeviceId, id));
   revalidatePath(`/devices/${id}`);
-  return { ok: backupEnabled && !existing?.lastBackupAt ? "Saved. The first backup starts in a few seconds." : "Saved." };
+  const ok = firstBackup && hypervOn ? "Saved. The first backup and the VM list start in a few seconds." : firstBackup ? "Saved. The first backup starts in a few seconds." : hypervOn ? "Saved. The VM list starts in a few seconds." : "Saved.";
+  return { ok };
 }
 
 /** Removes the saved SSH login (username, password, key). Backups stop until a new one is saved. */
@@ -402,8 +435,9 @@ export async function forgetSshLogin(id: number) {
   await requireUser();
   await db()
     .update(deviceSsh)
-    .set({ username: "", password: null, privateKey: null, passphrase: null, enablePassword: null, backupEnabled: false, updatedAt: new Date() })
+    .set({ username: "", password: null, privateKey: null, passphrase: null, enablePassword: null, backupEnabled: false, hypervEnabled: false, updatedAt: new Date() })
     .where(eq(deviceSsh.deviceId, id));
+  await db().delete(virtualMachines).where(eq(virtualMachines.hostDeviceId, id));
   revalidatePath(`/devices/${id}`);
 }
 
@@ -421,6 +455,14 @@ export async function backupNow(id: number): Promise<FormState> {
   const r = await backupDevice(id);
   revalidatePath(`/devices/${id}`);
   return r.ok ? { ok: r.message } : { error: r.message };
+}
+
+/** Lists a Hyper-V host's VMs now, instead of waiting for the next run. */
+export async function hypervNow(id: number): Promise<FormState> {
+  await requireUser();
+  const r = await pollHypervHost(id);
+  revalidatePath(`/devices/${id}`);
+  return r.ok ? { ok: `VM list updated: ${r.message}` } : { error: r.message };
 }
 
 /* --------------------------- Internet monitor --------------------------- */
@@ -581,4 +623,108 @@ export async function makeSelfSignedCertificate(_: FormState, fd: FormData): Pro
   await logEvent({ label: "HTTPS", type: "changed", message: `New self-signed HTTPS certificate made by ${user.username} for ${names.join(", ")}` });
   revalidatePath("/settings", "layout");
   return { ok: "Made a new self-signed certificate. New connections use it within a few seconds: reload the page to see it." };
+}
+
+/* ------------------------------ Notifications ------------------------------ */
+
+const NOTIFY_PATH = "/settings/notifications";
+
+/** Validates the channel form. `existing` is the channel being edited (a blank URL keeps its saved one). */
+function readChannel(fd: FormData, existing?: NotificationChannel) {
+  const fieldErrors: Record<string, string> = {};
+  const name = field(fd, "name");
+  const kind = existing?.kind ?? field(fd, "kind");
+  if (!name) fieldErrors.name = "Give it a name, like “IT team” or “Teams: #network”.";
+  if (kind !== "email" && kind !== "webhook") fieldErrors.kind = "Pick email or webhook.";
+
+  let recipients = "";
+  let url: string | null | undefined;
+  let format: ChannelFormat = "json";
+  if (kind === "email") {
+    const list = parseRecipients(field(fd, "recipients"));
+    const bad = list.filter((a) => !EMAIL_RE.test(a));
+    if (!list.length) fieldErrors.recipients = "Enter at least one email address.";
+    else if (bad.length) fieldErrors.recipients = `Not an email address: ${bad.slice(0, 3).join(", ")}`;
+    else if (list.length > 50) fieldErrors.recipients = "At most 50 addresses. Use a distribution group for more.";
+    recipients = list.join(", ");
+  } else if (kind === "webhook") {
+    const raw = field(fd, "url");
+    if (raw) {
+      try {
+        const u = new URL(raw);
+        if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error();
+        url = encrypt(u.toString());
+      } catch {
+        fieldErrors.url = "Enter the full address, starting with https://.";
+      }
+    } else if (!existing?.url) fieldErrors.url = "Paste the webhook URL.";
+    const f = field(fd, "format");
+    if (FORMAT_OPTIONS.some((o) => o.value === f)) format = f as ChannelFormat;
+    else fieldErrors.format = "Pick what to send.";
+  }
+
+  const types = fd.getAll("types").map(String).filter((t): t is EventType => (CHANNEL_TYPE_VALUES as string[]).includes(t));
+  if (!types.length) fieldErrors.types = "Pick at least one kind of event.";
+  const minSeverity = field(fd, "minSeverity");
+  if (!SEVERITY_OPTIONS.some((o) => o.value === minSeverity)) fieldErrors.minSeverity = "Pick which events to send.";
+  const groupSec = Number(field(fd, "groupSec"));
+  if (!GROUP_OPTIONS.some((o) => Number(o.value) === groupSec)) fieldErrors.groupSec = "Pick when to send.";
+
+  // Checkboxes come back as repeated "types" entries: echo them as one comma-separated value.
+  const values = { ...echo(fd, ["types", "url"]), types: types.join(",") };
+  if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields. Nothing was saved.", fieldErrors, values } as const;
+  return {
+    row: { name, kind: kind as "email" | "webhook", recipients, format, types, minSeverity: minSeverity as "info" | "warn" | "bad", groupSec, ...(url !== undefined ? { url } : {}) },
+  } as const;
+}
+
+export async function saveNotificationChannel(id: number | null, _: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const existing = id ? (await db().select().from(notificationChannels).where(eq(notificationChannels.id, id)))[0] : undefined;
+  if (id && !existing) return { error: "That destination was removed." };
+  const r = readChannel(fd, existing);
+  if ("error" in r) return r;
+
+  if (existing) {
+    // A changed URL or address list gets a clean slate: old failures were about the old one.
+    await db()
+      .update(notificationChannels)
+      .set({ ...r.row, ...(r.row.url || r.row.recipients !== existing.recipients ? { failures: 0, lastError: null, lastOk: null } : {}) })
+      .where(eq(notificationChannels.id, existing.id));
+  } else {
+    // Starts at the newest event, so the history isn't sent.
+    await db().insert(notificationChannels).values({ ...r.row, lastEventId: await latestEventId() });
+  }
+  revalidatePath("/settings", "layout");
+  return { ok: existing ? `${r.row.name} saved.` : `${r.row.name} added. New events are sent from now on; use Send test to check it.` };
+}
+
+export async function setNotificationChannelEnabled(id: number, enabled: boolean) {
+  await requireUser();
+  // Resuming skips what happened while paused, and gives failed sends a fresh start.
+  await db()
+    .update(notificationChannels)
+    .set(enabled ? { enabled, lastEventId: await latestEventId(), failures: 0 } : { enabled })
+    .where(eq(notificationChannels.id, id));
+  revalidatePath("/settings", "layout");
+}
+
+export async function deleteNotificationChannel(id: number) {
+  await requireUser();
+  await db().delete(notificationChannels).where(eq(notificationChannels.id, id));
+  revalidatePath("/settings", "layout");
+}
+
+export async function testNotificationChannel(id: number): Promise<FormState> {
+  await requireUser();
+  const [ch] = await db().select().from(notificationChannels).where(eq(notificationChannels.id, id));
+  if (!ch) return { error: "That destination was removed." };
+  try {
+    const result = await deliver(ch, testEvents(ch));
+    await db().update(notificationChannels).set({ lastOk: true, lastError: null, failures: 0, lastAttemptAt: new Date() }).where(eq(notificationChannels.id, id));
+    revalidatePath(NOTIFY_PATH);
+    return { ok: `Test sent to ${ch.name}. ${result}.` };
+  } catch (err) {
+    return { error: `Test to ${ch.name} failed: ${(err as Error).message}` };
+  }
 }
