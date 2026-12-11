@@ -347,13 +347,13 @@ function MapCard({ box, dim, hit, onHover }: { box: Box; dim: boolean; hit: bool
         <KindIcon kind={n.kind} size={box.leaf ? 16 : 19} />
       </span>
       <span style={{ ...s.stack(1), minWidth: 0, flex: 1 }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-          <span style={{ fontWeight: 700, fontSize: box.leaf ? "0.85rem" : "0.92rem", color: color.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontFamily: group && n.kind === "subnet" ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" : undefined }}>{n.label}</span>
-          {n.badge ? <Badge>{n.badge}</Badge> : null}
-        </span>
+        <span style={{ fontWeight: 700, fontSize: box.leaf ? "0.85rem" : "0.92rem", color: color.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontFamily: group && n.kind === "subnet" ? "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" : undefined }}>{n.label}</span>
         {n.sub || n.counts ? (
-          <span style={{ fontSize: "0.74rem", color: color.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            {group && n.counts ? `${n.counts.total} device${n.counts.total === 1 ? "" : "s"}${n.counts.down ? ` · ${n.counts.down} down` : ""}${n.sub ? ` · ${n.sub}` : ""}` : n.sub}
+          <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+            {n.badge ? <Badge>{n.badge}</Badge> : null}
+            <span style={{ fontSize: "0.74rem", color: color.muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {group && n.counts ? `${n.counts.total} device${n.counts.total === 1 ? "" : "s"}${n.counts.down ? ` · ${n.counts.down} down` : ""}${n.sub ? ` · ${n.sub}` : ""}` : n.sub}
+            </span>
           </span>
         ) : null}
       </span>

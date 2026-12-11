@@ -34,6 +34,8 @@ const OID = {
   dot1dBasePortIfIndex: "1.3.6.1.2.1.17.1.4.1.2",
   dot1dTpFdbPort: "1.3.6.1.2.1.17.4.3.1.2",
   dot1qTpFdbPort: "1.3.6.1.2.1.17.7.1.2.2.1.2",
+  // ENTITY-MIB: physical component → interface (value is the ifIndex OID, 1.3.6.1.2.1.2.2.1.1.<ifIndex>)
+  entAliasMappingIdentifier: "1.3.6.1.2.1.47.1.3.2.1.2",
   // ARP
   ipNetToMediaPhysAddress: "1.3.6.1.2.1.4.22.1.2",
   // ipAddrTable: the device's own addresses → interface index
@@ -186,7 +188,30 @@ export type IfRow = {
   outErrors: number | null;
   /** True when the octet counters are 64-bit (ifHC*), so wraps are not a concern. */
   hc: boolean;
+  /**
+   * False for ports the hardware doesn't have: stackable switches list every port of the largest
+   * model for every stack position (8 × (48 + 4) on a 24-port Cisco SMB switch).
+   */
+  present: boolean;
 };
+
+// ethernetCsmacd, fastEther, fastEtherFX, gigabitEthernet.
+const ETHERNET_TYPES = new Set([6, 62, 69, 117]);
+/** ifOperStatus notPresent(6): "some component is missing". */
+const NOT_PRESENT = 6;
+const IF_INDEX_OID = "1.3.6.1.2.1.2.2.1.1.";
+
+/** ifIndexes that ENTITY-MIB ties to a physical component, or null when the device maps none. */
+async function physicalIfIndexes(s: Session): Promise<Set<number> | null> {
+  const out = new Set<number>();
+  for (const [, v] of await walk(s, OID.entAliasMappingIdentifier)) {
+    const oid = text(v).replace(/^\./, "");
+    if (!oid.startsWith(IF_INDEX_OID)) continue;
+    const n = Number(oid.slice(IF_INDEX_OID.length));
+    if (Number.isInteger(n)) out.add(n);
+  }
+  return out.size ? out : null;
+}
 
 export async function getInterfaces(ip: string, p: Credentials, timeout = 4000): Promise<IfRow[]> {
   return withSession(ip, p, timeout, async (s) => {
@@ -212,7 +237,7 @@ export async function getInterfaces(ip: string, p: Credentials, timeout = 4000):
       cols[key] = new Map(rows.map(([idx, v]) => [Number(idx), v]));
     }
     const indexes = [...(cols.ifDescr?.keys() ?? [])].filter((i) => Number.isInteger(i)).sort((a, b) => a - b);
-    return indexes.map((i) => {
+    const rows: IfRow[] = indexes.map((i) => {
       const c = (k: keyof typeof OID) => cols[k]?.get(i);
       const hcIn = toNumber(c("ifHCInOctets"));
       const hcOut = toNumber(c("ifHCOutOctets"));
@@ -236,8 +261,17 @@ export async function getInterfaces(ip: string, p: Credentials, timeout = 4000):
         inErrors: toNumber(c("ifInErrors")),
         outErrors: toNumber(c("ifOutErrors")),
         hc: hcIn !== null && hcOut !== null,
+        present: oper !== NOT_PRESENT,
       };
     });
+    // Some switches report missing ports as plain "down" but list the real ones in ENTITY-MIB. Only
+    // trust that list when it covers every port with a link: a partial one would hide real ports.
+    const eth = rows.filter((r) => r.present && r.type !== null && ETHERNET_TYPES.has(r.type));
+    const physical = eth.length ? await physicalIfIndexes(s) : null;
+    if (physical && eth.some((r) => physical.has(r.ifIndex)) && eth.every((r) => !r.operUp || physical.has(r.ifIndex))) {
+      for (const r of eth) if (!physical.has(r.ifIndex)) r.present = false;
+    }
+    return rows;
   });
 }
 

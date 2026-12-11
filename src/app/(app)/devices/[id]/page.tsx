@@ -23,7 +23,11 @@ import { Button } from "@/components/interactive";
 import { BackupNow, DeleteDevice, EditDevice, ForgetHostKey, ForgetSshLogin, SeparateAddress, SshSettingsForm } from "./device-detail-forms";
 
 type Params = { id: string };
-type Search = { range?: string; if?: string };
+type Search = { range?: string; if?: string; ifs?: string };
+
+// ieee8023adLag, tunnel: switches pre-create dozens of these; unused ones are folded away.
+const SPARE_LOGICAL_TYPES = new Set([161, 131]);
+const isSpare = (i: Interface) => i.type !== null && SPARE_LOGICAL_TYPES.has(i.type) && !i.operUp && !i.alias;
 
 export async function generateMetadata({ params }: { params: Promise<Params> }): Promise<Metadata> {
   const id = Number((await params).id);
@@ -101,7 +105,10 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
     : [];
 
   const name = displayName(d);
-  const rangeLink = (k: keyof typeof RANGES) => `/devices/${id}?range=${k}${sp.if ? `&if=${sp.if}` : ""}`;
+  const rangeLink = (k: keyof typeof RANGES) => `/devices/${id}?range=${k}${sp.if ? `&if=${sp.if}` : ""}${sp.ifs === "all" ? "&ifs=all" : ""}`;
+  const spare = ifs.filter(isSpare).length;
+  const listedIfs = sp.ifs === "all" ? ifs : ifs.filter((i) => !isSpare(i));
+  const spareLink = `/devices/${id}?range=${rangeKey}${sp.if ? `&if=${sp.if}` : ""}${sp.ifs === "all" ? "" : "&ifs=all"}`;
 
   return (
     <Page>
@@ -346,7 +353,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
       ) : null}
 
       {ifs.length ? (
-        <Panel title={`Interfaces (${ifs.length})`} pad={false}>
+        <Panel title={`Interfaces (${listedIfs.length})`} pad={false}>
           <TableWrap>
             <thead>
               <tr>
@@ -360,10 +367,10 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               </tr>
             </thead>
             <tbody>
-              {ifs.map((i) => (
+              {listedIfs.map((i) => (
                 <tr key={i.id} style={i.id === chosenIf?.id ? { background: color.accentSoft } : undefined}>
                   <td style={td}>
-                    <RowLink href={`/devices/${id}?range=${rangeKey}&if=${i.id}`} scroll={false}>
+                    <RowLink href={`/devices/${id}?range=${rangeKey}&if=${i.id}${sp.ifs === "all" ? "&ifs=all" : ""}`} scroll={false}>
                       {i.name || `if${i.ifIndex}`}
                     </RowLink>
                   </td>
@@ -379,6 +386,14 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               ))}
             </tbody>
           </TableWrap>
+          {spare ? (
+            <p style={{ ...s.small, fontSize: "0.84rem", padding: "10px 18px", borderTop: `1px solid ${color.border}` }}>
+              {sp.ifs === "all" ? "Including" : "Hiding"} {spare} unused interface{spare === 1 ? "" : "s"} (port channels and tunnels).{" "}
+              <Link href={spareLink} scroll={false} style={{ color: color.accentStrong }}>
+                {sp.ifs === "all" ? "Hide them" : "Show them"}
+              </Link>
+            </p>
+          ) : null}
         </Panel>
       ) : null}
 

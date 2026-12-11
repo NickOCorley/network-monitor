@@ -265,7 +265,8 @@ async function fillOwnMacs(d: Device, p: typeof snmpProfiles.$inferSelect): Prom
 
 async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
   const now = new Date();
-  const rows = await getInterfaces(d.ip, p);
+  // Ports the hardware doesn't have (empty stack positions) are dropped, and deleted below if stored.
+  const rows = (await getInterfaces(d.ip, p)).filter((r) => r.present);
   const prev = new Map((await db().select().from(interfaces).where(eq(interfaces.deviceId, d.id))).map((i) => [i.ifIndex, i]));
   const samples: (typeof interfaceSamples.$inferInsert)[] = [];
 

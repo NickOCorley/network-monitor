@@ -97,6 +97,8 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
         <MapLegend gatewayPath={view === "physical" && Boolean(gw?.parent)} />
       </div>
 
+      <NetworkMap key={view} roots={roots} emptyHint="No devices yet. Add a subnet to sweep, or connect Active Directory or UniFi." />
+
       {view === "physical" && gw?.parent ? (
         <Notice tone="info" title={`Why ${gw.name} isn't at the top`}>
           This view follows the cables, not the direction traffic flows. {gw.name} ({gw.ip}) is your gateway, and its MAC address is seen on{" "}
@@ -112,8 +114,6 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
           switches that answer SNMP, and from UniFi. Turning on SNMP on more switches places more of them.
         </Notice>
       ) : null}
-
-      <NetworkMap key={view} roots={roots} emptyHint="No devices yet. Add a subnet to sweep, or connect Active Directory or UniFi." />
     </Page>
   );
 }
