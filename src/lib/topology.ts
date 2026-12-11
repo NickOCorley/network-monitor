@@ -187,7 +187,10 @@ function seenOn(port: string | null, parent: MapDevice): string {
   return port ? `Seen on ${port} of ${nameOf(parent)}` : `Seen behind ${nameOf(parent)}`;
 }
 
-export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { roots: MapNode[]; located: number; unplaced: number; gateway?: GatewayPlacement } {
+/** Switch port descriptions, keyed `${switchId}|${port name}`. */
+export type PortAliases = Map<string, string>;
+
+export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAliases: PortAliases = new Map()): { roots: MapNode[]; located: number; unplaced: number; gateway?: GatewayPlacement } {
   const byId = new Map(devices.map((d) => [d.id, d]));
   const gw = findGateway(devices, subnets);
   const shared = sharedPorts(devices, gw?.id);
@@ -242,7 +245,8 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[]): { root
         id: `p${d.id}|${port}`,
         kind: "group",
         label: port,
-        sub: `${members.length} devices on one port`,
+        // The counts line already says how many; the switch's description says what's there.
+        sub: portAliases.get(`${d.id}|${port}`) || "Shared port",
         detail: [`All seen on ${port} of ${nameOf(d)}: most likely an unmanaged switch, or a device passing traffic through`],
         counts: countsOf(members),
         href: `/devices/${d.id}`,

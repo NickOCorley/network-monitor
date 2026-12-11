@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { db } from "@/db";
-import { devices, subnets } from "@/db/schema";
+import { and, ne } from "drizzle-orm";
+import { devices, interfaces, subnets } from "@/db/schema";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Page, PageHead } from "@/components/bits";
 import { HoverLink } from "@/components/interactive";
@@ -24,7 +25,7 @@ const VIEWS = [
 export default async function MapPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
   await requireUser();
   const sp = await searchParams;
-  const [rows, subnetRows] = await Promise.all([
+  const [rows, subnetRows, aliasRows] = await Promise.all([
     db()
       .select({
         id: devices.id,
@@ -46,6 +47,11 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
       })
       .from(devices),
     db().select({ id: subnets.id, cidr: subnets.cidr, name: subnets.name, vlan: subnets.vlan }).from(subnets),
+    // Port descriptions set on the switch ("AP Netgear Switch"), to name shared ports.
+    db()
+      .select({ deviceId: interfaces.deviceId, name: interfaces.name, alias: interfaces.alias })
+      .from(interfaces)
+      .where(and(ne(interfaces.alias, ""), ne(interfaces.name, ""))),
   ]);
   // Another address of the same box is folded into its device (shown in the hover details).
   const others = new Map<number, string[]>();
@@ -54,7 +60,7 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
   const list: MapDevice[] = rows
     .filter((r) => !r.mergedIntoId)
     .map(({ mergedIntoId: _, ...r }) => ({ ...r, uplinkDeviceId: r.uplinkDeviceId ? (parentOf.get(r.uplinkDeviceId) ?? r.uplinkDeviceId) : null, otherIps: others.get(r.id) ?? [] }));
-  const physical = physicalTree(list, subnetRows);
+  const physical = physicalTree(list, subnetRows, new Map(aliasRows.map((a) => [`${a.deviceId}|${a.name}`, a.alias])));
   // Physical is the default once anything has been located on a switch or AP.
   const view = sp.view === "subnets" || sp.view === "physical" ? sp.view : physical.located ? "physical" : "subnets";
   const roots = view === "physical" ? physical.roots : subnetTree(list, subnetRows).roots;

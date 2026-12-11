@@ -420,15 +420,17 @@ async function locateFromFdb(): Promise<number> {
     if (!cur || n < (perPort.get(`${cur.switchDeviceId}:${cur.ifIndex}`) ?? 0)) best.set(e.mac, e);
   }
   const list = await db()
-    .select({ id: devices.id, mac: devices.mac, uplinkSeenAt: devices.uplinkSeenAt, sources: devices.sources })
+    .select({ id: devices.id, mac: devices.mac, uplinkSeenAt: devices.uplinkSeenAt, uplinkDeviceId: devices.uplinkDeviceId, uplinkPort: devices.uplinkPort, sources: devices.sources })
     .from(devices)
     .where(isNotNull(devices.mac));
   let n = 0;
   for (const d of list) {
     const e = best.get(d.mac!);
     if (!e || e.switchDeviceId === d.id) continue;
-    // UniFi-reported locations are refreshed every few minutes; don't overwrite a fresh one.
-    if (d.sources.includes("unifi") && d.uplinkSeenAt && Date.now() - d.uplinkSeenAt.getTime() < minutes(60)) continue;
+    if (d.uplinkDeviceId === e.switchDeviceId && d.uplinkPort === e.port) continue;
+    // UniFi-reported locations (an AP for Wi-Fi clients) are refreshed every few minutes; don't
+    // overwrite a fresh one. A place this switch gave it earlier is always refreshed (a renamed port).
+    if (d.sources.includes("unifi") && d.uplinkDeviceId !== e.switchDeviceId && d.uplinkSeenAt && Date.now() - d.uplinkSeenAt.getTime() < minutes(60)) continue;
     await db()
       .update(devices)
       .set({ uplinkDeviceId: e.switchDeviceId, uplinkPort: e.port, uplinkSeenAt: new Date() })

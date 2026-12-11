@@ -105,10 +105,13 @@ function get(session: Session, oids: string[]): Promise<(snmp.Varbind | null)[]>
   });
 }
 
-/** Walks one table column. Returns [index suffix after the column OID, value]. */
+/**
+ * Walks one table column. Returns [index suffix after the column OID, value]. A timeout rejects: a
+ * half-read table would look like ports or MACs that went away.
+ */
 function walk(session: Session, oid: string, limit = 20000): Promise<[string, snmp.VarbindValue | undefined][]> {
   const rows: [string, snmp.VarbindValue | undefined][] = [];
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     session.subtree(
       oid,
       20,
@@ -120,7 +123,7 @@ function walk(session: Session, oid: string, limit = 20000): Promise<[string, sn
         if (rows.length >= limit) return true;
       },
       // A column the device doesn't implement ends the walk with an error: treat it as empty.
-      () => resolve(rows),
+      (error: Error | null) => (error?.name === "RequestTimedOutError" ? reject(new Error(`SNMP timed out reading ${oid} after ${rows.length} rows`)) : resolve(rows)),
     );
   });
 }
