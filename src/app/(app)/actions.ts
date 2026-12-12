@@ -389,6 +389,15 @@ function validateSetting(key: string, value: string): string | null {
       break;
     case "AD_COMPUTER_FILTER":
       if (!value.startsWith("(") || !value.endsWith(")")) return "LDAP filters are wrapped in parentheses, like (operatingSystem=*Server*).";
+      {
+        // Every "(" needs its ")", and the whole filter must be one group: (a)(b) needs (&(a)(b)) or (|(a)(b)).
+        let depth = 0;
+        for (let i = 0; i < value.length; i++) {
+          depth += value[i] === "(" ? 1 : value[i] === ")" ? -1 : 0;
+          if (depth < 0 || (depth === 0 && i < value.length - 1)) return "Check the parentheses: combine several conditions inside (&…) for all of them or (|…) for any of them.";
+        }
+        if (depth !== 0) return "Check the parentheses: each ( needs a matching ).";
+      }
       break;
     case "SMTP_HOST":
       if (!/^[a-z0-9.-]+$/i.test(value)) return "Enter a host name or IP address, without https:// or a port.";

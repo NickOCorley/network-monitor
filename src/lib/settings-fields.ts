@@ -26,6 +26,53 @@ export type SettingField = {
   showWhen?: { key: string; values: string[] };
   /** Overrides `hint` while another field has a given value: { key, hints: { value: hint } }. */
   hintWhen?: { key: string; hints: Record<string, string> };
+  /**
+   * type "text": common values offered as cards, plus "Custom" for typing your own. The value saved
+   * is still the text; a saved value that matches a preset (or one of its `aliases`) shows as it.
+   */
+  presets?: { value: string; label: string; hint?: string; aliases?: string[] }[];
+  /** type "text" with presets: a "how to write one" panel shown under the custom box. */
+  guide?: FieldGuide;
+};
+
+/** Help for writing a custom value: short rules, then examples that can be copied into the box. */
+export type FieldGuide = {
+  title: string;
+  intro: string;
+  rules: { code: string; meaning: string }[];
+  examples: { code: string; meaning: string }[];
+  notes?: string[];
+};
+
+const COMPUTER_FILTER_GUIDE: FieldGuide = {
+  title: "How to write a custom filter",
+  intro:
+    "The search always looks for enabled computer accounts. Your filter narrows that down: an account is imported only if it also matches the filter. Filters use LDAP syntax, and every condition sits in its own parentheses.",
+  rules: [
+    { code: "(attribute=value)", meaning: "The attribute has this value. Not case sensitive." },
+    { code: "*", meaning: "Wildcard: (name=SQL*) starts with SQL, (operatingSystem=*Server*) contains Server." },
+    { code: "(&(…)(…))", meaning: "AND: every condition inside must match." },
+    { code: "(|(…)(…))", meaning: "OR: any one is enough. Use it to import several kinds of computer at once." },
+    { code: "(!(…))", meaning: "NOT: leaves out what matches." },
+  ],
+  examples: [
+    { code: "(operatingSystem=Windows Server 2022*)", meaning: "Only Windows Server 2022." },
+    { code: "(|(operatingSystem=*Server*)(operatingSystem=*Linux*))", meaning: "Windows servers and domain-joined Linux machines." },
+    { code: "(|(operatingSystem=*Server*)(name=KIOSK-*))", meaning: "Servers, plus workstations named KIOSK-…" },
+    { code: "(&(operatingSystem=*Server*)(!(name=*-TEST*)))", meaning: "Servers, except those with -TEST in the name." },
+    {
+      code: "(|(operatingSystem=*Server*)(memberOf=CN=Monitored PCs,OU=Groups,DC=corp,DC=example,DC=com))",
+      meaning: "Servers, plus the computers in one group. Put your group's DN in its place.",
+    },
+    { code: "(description=*monitor*)", meaning: "Computers whose description contains “monitor”." },
+  ],
+  notes: [
+    "Useful attributes: name, operatingSystem, operatingSystemVersion, description, dNSHostName, location, memberOf.",
+    "To import from one OU only, set the Search base to that OU: a filter can't match on OU.",
+    "memberOf= only sees direct members of the group. For nested groups write memberOf:1.2.840.113556.1.4.1941:= instead.",
+    "Only computer accounts are imported. Users, groups and contacts aren't devices, so they never match.",
+    "Save and test connection shows how many accounts the filter matches, before the sync imports them.",
+  ],
 };
 
 export const SECTIONS: Record<SettingSection, { title: string; intro: string }> = {
@@ -139,7 +186,21 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "AD_BIND_USER", section: "ad", label: "Bind user", type: "text", default: "", placeholder: "svc-netmon@corp.example.com", hint: "user@domain, DOMAIN\\user, or just the account name (the domain is added)." },
   { key: "AD_BIND_PASSWORD", section: "ad", label: "Bind password", type: "secret", default: "" },
   { key: "AD_BASE_DN", section: "ad", label: "Search base", type: "text", default: "", placeholder: "DC=corp,DC=example,DC=com", wide: true },
-  { key: "AD_COMPUTER_FILTER", section: "ad", label: "Computer filter", type: "text", default: "(operatingSystem=*Server*)", hint: "LDAP filter added to “enabled computer accounts”. (objectClass=computer) imports workstations too.", wide: true },
+  {
+    key: "AD_COMPUTER_FILTER",
+    section: "ad",
+    label: "Computers to import",
+    type: "text",
+    default: "(operatingSystem=*Server*)",
+    hint: "An LDAP filter. Only enabled computer accounts that match it are imported.",
+    wide: true,
+    presets: [
+      { value: "(operatingSystem=*Server*)", label: "Servers", hint: "Windows Server, any version." },
+      { value: "(&(operatingSystem=Windows*)(!(operatingSystem=*Server*)))", label: "Workstations", hint: "Windows desktops and laptops, no servers." },
+      { value: "(objectCategory=computer)", label: "All computers", hint: "Every enabled computer account.", aliases: ["(objectClass=computer)"] },
+    ],
+    guide: COMPUTER_FILTER_GUIDE,
+  },
   { key: "AD_STALE_DAYS", section: "ad", label: "Skip accounts idle for (days)", type: "number", default: "90", min: 1, max: 3650 },
   { key: "AD_INTERVAL_MIN", section: "ad", label: "Sync every (minutes)", type: "number", default: "60", min: 5, max: 1440 },
   { key: "AD_VERIFY_TLS", section: "ad", label: "Verify the DC's TLS certificate (only if the VM trusts your internal CA)", type: "bool", default: "false" },
