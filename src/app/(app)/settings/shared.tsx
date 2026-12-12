@@ -15,7 +15,7 @@ import { readAgentStatus } from "@/lib/capture/store";
 import { APP_VERSION, compareVersions } from "@/lib/version";
 import { isUnreadable, loadSettings, portalValue, serverTimeZone, settingSource } from "@/lib/settings-store";
 import { Badge } from "@/ui/components";
-import { color, s, space } from "@/ui/theme";
+import { color, radius, s, shadow, space } from "@/ui/theme";
 import type { SectionKey, SectionStatus } from "./sections";
 import { RunJob } from "./settings-forms";
 import { SettingsSectionForm, type FieldState } from "./settings-section";
@@ -48,12 +48,16 @@ export async function jobRows() {
   return new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
 }
 
-/** Last run, result and a Run now button for the given jobs. */
-export async function JobsTable({ names, title = "Background jobs" }: { names: readonly JobName[]; title?: string }) {
+/**
+ * Last run, result and a Run now button for the given jobs. `fold`: one line saying how they're
+ * doing, opened to the table by a click, or by itself while one of them is failing.
+ */
+export async function JobsTable({ names, title = "Background jobs", fold = true }: { names: readonly JobName[]; title?: string; fold?: boolean }) {
   const rows = await jobRows();
   const now = Date.now();
-  return (
-    <Panel title={title} pad={false}>
+  const set = names.filter((n) => jobDefs[n].enabled());
+  const failing = set.filter((n) => rows.get(n)?.ok === false).length;
+  const table = (
       <TableWrap>
         <thead>
           <tr>
@@ -107,7 +111,19 @@ export async function JobsTable({ names, title = "Background jobs" }: { names: r
           })}
         </tbody>
       </TableWrap>
-    </Panel>
+  );
+  if (!fold) return <Panel title={title} pad={false}>{table}</Panel>;
+  const state = failing ? `${failing} failing` : !set.length ? "Not set up" : set.every((n) => rows.get(n)?.ok) ? (set.length === 1 ? "Working" : "All working") : "Waiting for a first run";
+  return (
+    <details open={failing > 0} style={{ background: color.surface, border: `1px solid ${color.border}`, borderRadius: radius.lg, boxShadow: shadow.card, minWidth: 0 }}>
+      <summary style={{ padding: "14px 18px", cursor: "pointer", fontWeight: 650, color: color.ink }}>
+        {title}
+        <span style={{ marginLeft: 10, fontWeight: 400, fontSize: "0.88rem", color: failing ? color.bad : color.muted }}>
+          {names.length} job{names.length === 1 ? "" : "s"} · {state}
+        </span>
+      </summary>
+      <div style={{ borderTop: `1px solid ${color.border}` }}>{table}</div>
+    </details>
   );
 }
 

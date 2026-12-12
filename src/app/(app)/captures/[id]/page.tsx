@@ -103,7 +103,7 @@ export default async function CapturePage({ params, searchParams }: { params: Pr
       </div>
 
       {files.length ? (
-        <Explorer captureId={cap.id} tz={process.env.TZ?.trim() || serverTimeZone()} now={now} initial={{ end, span, filter: (sp.filter ?? "").slice(0, 1000), tab }} timeline={timeline(files, now)} />
+        <Explorer captureId={cap.id} name={cap.name} tz={process.env.TZ?.trim() || serverTimeZone()} now={now} initial={{ end, span, filter: (sp.filter ?? "").slice(0, 1000), tab }} timeline={timeline(files, now)} />
       ) : (
         <p style={{ margin: 0, color: color.muted }}>Nothing recorded yet. Packets show here a few seconds after the capture starts.</p>
       )}

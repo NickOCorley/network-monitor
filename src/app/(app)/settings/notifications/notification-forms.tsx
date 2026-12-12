@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState, useTransition } from "react";
+import { createContext, useActionState, useContext, useEffect, useRef, useState, useTransition, type ReactNode } from "react";
 import { deleteNotificationChannel, saveNotificationChannel, setNotificationChannelEnabled, testNotificationChannel, type FormState } from "@/app/(app)/actions";
 import { Button } from "@/components/interactive";
 import type { ChannelFormat, EventType } from "@/db/schema";
@@ -13,6 +13,7 @@ import { Notice } from "@/ui/notice";
 import { Select } from "@/ui/select";
 import { color, s, space } from "@/ui/theme";
 import { useToast } from "@/ui/toast";
+import { SettingsSectionForm, type FieldState } from "../settings-section";
 
 const small = { minHeight: 38, padding: "6px 14px", fontSize: "0.88rem" };
 
@@ -37,12 +38,73 @@ export type ChannelView = {
 
 const kindOptions = [
   { value: "email", label: "Email" },
-  { value: "webhook", label: "Webhook (Teams, Slack, ntfy…)" },
+  { value: "webhook", label: "Webhook (Teams, Slack, Discord, ntfy…)" },
 ];
 
 const DEFAULT_TYPES: EventType[] = ["down", "up", "health", "interface", "service", "certificate", "address", "job"];
 /** New destinations leave out devices that come and go as people do: workstations and phones. */
 const DEFAULT_EXCLUDED: DeviceKind[] = ["workstation", "phone"];
+
+/** The email server, for the forms on this page: whether it's set up, and its fields for the setup dialog. */
+type EmailServer = { configured: boolean; summary: string; fields: FieldState[] };
+const EmailServerContext = createContext<EmailServer>({ configured: true, summary: "", fields: [] });
+
+export function EmailServerProvider({ value, children }: { value: EmailServer; children: ReactNode }) {
+  return <EmailServerContext.Provider value={value}>{children}</EmailServerContext.Provider>;
+}
+
+/** The SMTP settings in a dialog. `setup`: opened while adding an email destination. */
+export function EmailServerModal({ onClose, setup }: { onClose: () => void; setup?: boolean }) {
+  const { fields } = useContext(EmailServerContext);
+  const toast = useToast();
+  return (
+    <Modal
+      title={setup ? "Set up the email server first" : "Email server"}
+      description={
+        setup
+          ? "Email destinations send through your mail server. Enter it here and test the connection; you'll go back to the destination after."
+          : "The mail server email notifications are sent through: Exchange, a Microsoft 365 SMTP relay connector, or any relay that accepts mail from this server. Webhooks don't need it."
+      }
+      onClose={onClose}
+      width={680}
+    >
+      <SettingsSectionForm
+        section="notify"
+        fields={fields}
+        testLabel="Save and test connection"
+        onSaved={(intent, message) => {
+          // A test result stays in view to be read, unless this was opened on the way to adding an email destination.
+          if (intent === "test" && !setup) return;
+          toast({ tone: "ok", message });
+          onClose();
+        }}
+      />
+    </Modal>
+  );
+}
+
+/** The buttons above the list of destinations. */
+export function NotificationToolbar() {
+  const [adding, setAdding] = useState(false);
+  const [server, setServer] = useState(false);
+  const email = useContext(EmailServerContext);
+  return (
+    <div style={s.row(space.sm)}>
+      <Button variant="secondary" style={small} onClick={() => setServer(true)}>
+        Email server{email.configured ? "" : " (not set up)"}
+      </Button>
+      <Button style={small} onClick={() => setAdding(true)}>
+        Add destination
+      </Button>
+      {server ? <EmailServerModal onClose={() => setServer(false)} /> : null}
+      {adding ? (
+        <Modal title="Add a destination" onClose={() => setAdding(false)} width={680}>
+          <ChannelForm onDone={() => setAdding(false)} />
+        </Modal>
+      ) : null}
+    </div>
+  );
+}
 
 /** Adds a destination, or edits one (`channel`). */
 export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone?: () => void }) {
@@ -54,6 +116,13 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
   const [format, setFormat] = useState<string>(channel?.format ?? v.format ?? "teams");
   const [kindMode, setKindMode] = useState<KindMode>(channel?.kindMode ?? "except");
   const [tagMode, setTagMode] = useState<KindMode>(channel?.tagMode ?? "all");
+  const email = useContext(EmailServerContext);
+  const [smtpOpen, setSmtpOpen] = useState(false);
+  const pickKind = (k: string) => {
+    setKind(k);
+    // Picking email before there's a server to send it through asks for one straight away.
+    if (k === "email" && !email.configured) setSmtpOpen(true);
+  };
 
   useEffect(() => {
     if (!state?.ok) return;
@@ -77,11 +146,25 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
   return (
     <form ref={formRef} action={action} noValidate style={s.stack(space.lg)}>
       {state?.error ? <Notice tone="bad">{state.error}</Notice> : null}
+      {kind === "email" && !email.configured ? (
+        <Notice
+          tone="warn"
+          title="No email server yet"
+          action={
+            <Button type="button" variant="secondary" style={small} onClick={() => setSmtpOpen(true)}>
+              Set it up
+            </Button>
+          }
+        >
+          You can add this now, but nothing is sent until the email server is set up.
+        </Notice>
+      ) : null}
+      {smtpOpen ? <EmailServerModal setup onClose={() => setSmtpOpen(false)} /> : null}
       <div key={JSON.stringify(v)} style={s.stack(space.lg)}>
         <FormGrid min={220}>
           {channel ? null : (
             <Field label="Send by" htmlFor={id("kind")} error={err.kind}>
-              <Select id={id("kind")} name="kind" label="Send by" value={kind} onChange={setKind} options={kindOptions} invalid={!!err.kind} />
+              <Select id={id("kind")} name="kind" label="Send by" value={kind} onChange={pickKind} options={kindOptions} invalid={!!err.kind} />
             </Field>
           )}
           <Field label="Name" htmlFor={id("name")} error={err.name}>
@@ -92,7 +175,7 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
             <Field
               label="Email addresses"
               htmlFor={id("recipients")}
-              hint="Comma separated. A distribution group works well. Uses the email server set up above."
+              hint="Comma separated. A distribution group works well."
               error={err.recipients}
               style={{ gridColumn: "1 / -1" }}
             >
@@ -170,11 +253,9 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
             <Field label="Device tags" htmlFor={id("tagMode")} hint="Tags are set on each device's page, or for many at once on the Devices page." error={err.tagMode}>
               <Select id={id("tagMode")} name="tagMode" label="Device tags" value={tagMode} onChange={(x) => setTagMode(x as KindMode)} options={TAG_MODE_OPTIONS} invalid={!!err.tagMode} />
             </Field>
-            <div style={tagMode === "all" ? { display: "none" } : undefined}>
-              <Field label="Tags" htmlFor={id("tags")} hint="Separate with commas. A device with any of them counts." error={err.tags}>
-                <Input id={id("tags")} name="tags" defaultValue={v.tags ?? channel?.tags.join(", ") ?? ""} placeholder="Critical, Building A" autoComplete="off" invalid={!!err.tags} />
-              </Field>
-            </div>
+            <Field label="Tags" htmlFor={id("tags")} hint="Separate with commas. A device with any of them counts." error={err.tags} style={tagMode === "all" ? { display: "none" } : undefined}>
+              <Input id={id("tags")} name="tags" defaultValue={v.tags ?? channel?.tags.join(", ") ?? ""} placeholder="Critical, Building A" autoComplete="off" invalid={!!err.tags} />
+            </Field>
           </FormGrid>
         </fieldset>
 

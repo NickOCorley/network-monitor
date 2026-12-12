@@ -38,7 +38,7 @@ export function PageHead({ title, intro, actions, back }: { title: ReactNode; in
 }
 
 /** White panel with an optional title row. */
-export function Panel({ title, actions, children, pad = true, id, style }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; pad?: boolean; id?: string; style?: CSSProperties }) {
+export function Panel({ title, actions, children, pad = true, id, style, bodyStyle }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; pad?: boolean; id?: string; style?: CSSProperties; bodyStyle?: CSSProperties }) {
   return (
     <section id={id} style={{ scrollMarginTop: 80, background: color.surface, border: `1px solid ${color.border}`, borderRadius: radius.lg, boxShadow: shadow.card, minWidth: 0, ...style }}>
       {title ? (
@@ -47,7 +47,7 @@ export function Panel({ title, actions, children, pad = true, id, style }: { tit
           {actions}
         </div>
       ) : null}
-      <div style={pad ? { padding: 18 } : undefined}>{children}</div>
+      <div style={pad ? { padding: 18, ...bodyStyle } : bodyStyle}>{children}</div>
     </section>
   );
 }

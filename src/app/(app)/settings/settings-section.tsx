@@ -1,10 +1,11 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { saveSettingsSection, type FormState } from "@/app/(app)/actions";
 import { Button } from "@/components/interactive";
 import type { SettingField, SettingSection } from "@/lib/settings-fields";
-import { Checkbox, Field, FormGrid, Input } from "@/ui/form";
+import { Checkbox, Field, FieldGroup, FormGrid, Input } from "@/ui/form";
+import { Icon } from "@/ui/icon";
 import { Notice } from "@/ui/notice";
 import { color, mix, radius, ring, s, space } from "@/ui/theme";
 import { useToast } from "@/ui/toast";
@@ -21,14 +22,30 @@ export type FieldState = {
 
 const sourceNote = (f: FieldState) => (f.source === "env" ? "Currently set in the environment (.env). Saving here overrides it." : null);
 
-export function SettingsSectionForm({ section, fields, testLabel }: { section: SettingSection; fields: FieldState[]; testLabel?: string }) {
+export function SettingsSectionForm({
+  section,
+  fields,
+  testLabel,
+  onSaved,
+}: {
+  section: SettingSection;
+  fields: FieldState[];
+  testLabel?: string;
+  /** Called after a save (or a save and test) works, instead of the usual toast. */
+  onSaved?: (intent: "save" | "test", message: string) => void;
+}) {
   const [state, action, pending] = useActionState<FormState, FormData>(saveSettingsSection.bind(null, section), null);
   const [intent, setIntent] = useState<"save" | "test">("save");
   const toast = useToast();
+  const savedRef = useRef(onSaved);
+  savedRef.current = onSaved;
   useEffect(() => {
+    if (!state?.ok) return;
+    if (savedRef.current) savedRef.current(intent, state.ok);
     // Plain saves get a toast; test results stay on the page where they can be read.
-    if (state?.ok && !testLabel) toast({ tone: "ok", message: state.ok });
-  }, [state, toast, testLabel]);
+    else if (!testLabel) toast({ tone: "ok", message: state.ok });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per result
+  }, [state]);
 
   const err = state?.fieldErrors ?? {};
   const v = state?.values ?? {};
@@ -40,60 +57,101 @@ export function SettingsSectionForm({ section, fields, testLabel }: { section: S
   const hintFor = (f: SettingField) => (f.hintWhen ? (f.hintWhen.hints[choices[f.hintWhen.key] ?? ""] ?? f.hint) : f.hint);
 
   const choiceFields = fields.filter((f) => f.field.type === "choice");
-  const grid = fields.filter((f) => f.field.type !== "bool" && f.field.type !== "choice");
-  const toggles = fields.filter((f) => f.field.type === "bool");
+  const main = fields.filter((f) => f.field.type !== "choice" && !f.field.advanced);
+  const advanced = fields.filter((f) => f.field.type !== "choice" && f.field.advanced);
+  // "More options" opens by itself when something in it needs fixing.
+  const [more, setMore] = useState(false);
+  const moreOpen = more || advanced.some((f) => err[f.field.key]);
+  const groups = [...new Set(main.map((f) => f.field.group ?? ""))].map((name) => ({ name, fields: main.filter((f) => (f.field.group ?? "") === name) }));
+
+  const input = (f: FieldState) => {
+    const { key, label, type, placeholder } = f.field;
+    const hint = hintFor(f.field);
+    const id = `set-${key}`;
+    // Hidden fields stay in the form so their saved values aren't wiped.
+    const style = { ...(f.field.wide ? { gridColumn: "1 / -1" } : null), ...(shown(f.field) ? null : { display: "none" }) };
+    if (type === "secret") {
+      const note = f.unreadable
+        ? "The saved value can't be read (this server's session secret changed). Enter it again."
+        : f.secretSet
+          ? `Saved${f.source === "env" ? " in the .env file" : ""}. Leave blank to keep it.`
+          : hint;
+      return (
+        <Field key={key} label={label} htmlFor={id} hint={note} error={err[key]} style={style}>
+          <Input id={id} name={key} type="password" autoComplete="new-password" placeholder={f.secretSet ? "••••••••" : placeholder} invalid={!!err[key]} />
+          {f.secretSet && f.source === "portal" ? <Checkbox name={`${key}__clear`} label="Remove the saved value" style={{ minHeight: 0, paddingTop: 4 }} /> : null}
+        </Field>
+      );
+    }
+    return (
+      <Field key={key} label={label} htmlFor={id} hint={[hint, sourceNote(f)].filter(Boolean).join(" ") || undefined} error={err[key]} style={style}>
+        <Input
+          id={id}
+          name={key}
+          defaultValue={val(f)}
+          placeholder={placeholder ?? f.field.default}
+          inputMode={type === "number" ? (f.field.decimals ? "decimal" : "numeric") : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          invalid={!!err[key]}
+        />
+      </Field>
+    );
+  };
+
+  /** Boxes in a grid, then the tick boxes. */
+  const block = (list: FieldState[]) => {
+    const grid = list.filter((f) => f.field.type !== "bool");
+    const toggles = list.filter((f) => f.field.type === "bool");
+    return (
+      <>
+        {grid.length ? <FormGrid min={220}>{grid.map(input)}</FormGrid> : null}
+        {toggles.length ? (
+          <div style={s.stack(0)}>
+            {toggles.map((f) => (
+              <Checkbox key={f.field.key} name={f.field.key} label={f.field.label} defaultChecked={val(f) === "true"} style={shown(f.field) ? undefined : { display: "none" }} />
+            ))}
+          </div>
+        ) : null}
+      </>
+    );
+  };
 
   return (
     <form action={action} noValidate style={s.stack(space.lg)} key={JSON.stringify(v)}>
       {state?.error ? <Notice tone="bad">{state.error}</Notice> : null}
-      {state?.ok && testLabel ? <Notice tone="ok">{state.ok}</Notice> : null}
+      {state?.ok && testLabel && !(onSaved && intent === "save") ? <Notice tone="ok">{state.ok}</Notice> : null}
 
       {choiceFields.map((f) => (
         <ChoiceCards key={f.field.key} field={f.field} value={choices[f.field.key] ?? ""} onChange={(x) => setChoices((c) => ({ ...c, [f.field.key]: x }))} error={err[f.field.key]} />
       ))}
 
-      <FormGrid min={220}>
-        {grid.map((f) => {
-          const { key, label, type, placeholder } = f.field;
-          const hint = hintFor(f.field);
-          const id = `set-${key}`;
-          // Hidden fields stay in the form so their saved values aren't wiped.
-          const style = { ...(f.field.wide ? { gridColumn: "1 / -1" } : null), ...(shown(f.field) ? null : { display: "none" }) };
-          if (type === "secret") {
-            const note = f.unreadable
-              ? "The saved value can't be read (this server's session secret changed). Enter it again."
-              : f.secretSet
-                ? `Saved${f.source === "env" ? " in the .env file" : ""}. Leave blank to keep it.`
-                : hint;
-            return (
-              <Field key={key} label={label} htmlFor={id} hint={note} error={err[key]} style={style}>
-                <Input id={id} name={key} type="password" autoComplete="new-password" placeholder={f.secretSet ? "••••••••" : placeholder} invalid={!!err[key]} />
-                {f.secretSet && f.source === "portal" ? <Checkbox name={`${key}__clear`} label="Remove the saved value" style={{ minHeight: 0, paddingTop: 4 }} /> : null}
-              </Field>
-            );
-          }
-          return (
-            <Field key={key} label={label} htmlFor={id} hint={[hint, sourceNote(f)].filter(Boolean).join(" ") || undefined} error={err[key]} style={style}>
-              <Input
-                id={id}
-                name={key}
-                defaultValue={val(f)}
-                placeholder={placeholder ?? f.field.default}
-                inputMode={type === "number" ? (f.field.decimals ? "decimal" : "numeric") : undefined}
-                autoComplete="off"
-                spellCheck={false}
-                invalid={!!err[key]}
-              />
-            </Field>
-          );
-        })}
-      </FormGrid>
+      {groups.map((g) =>
+        g.name ? (
+          <FieldGroup key={g.name} legend={g.name}>
+            <div style={{ ...s.stack(space.md), paddingTop: space.sm }}>{block(g.fields)}</div>
+          </FieldGroup>
+        ) : (
+          <div key="" style={s.stack(space.md)}>
+            {block(g.fields)}
+          </div>
+        ),
+      )}
 
-      {toggles.length ? (
-        <div style={s.stack(0)}>
-          {toggles.map((f) => (
-            <Checkbox key={f.field.key} name={f.field.key} label={f.field.label} defaultChecked={val(f) === "true"} />
-          ))}
+      {advanced.length ? (
+        <div style={s.stack(space.md)}>
+          <button
+            type="button"
+            aria-expanded={moreOpen}
+            onClick={() => setMore(!moreOpen)}
+            style={{ ...s.row(6), alignSelf: "flex-start", padding: "4px 0", border: 0, background: "none", font: "inherit", fontSize: "0.92rem", fontWeight: 650, color: color.accentStrong, cursor: "pointer" }}
+          >
+            <Icon name={moreOpen ? "chevronDown" : "chevronRight"} size={16} />
+            More options
+            <span style={{ fontWeight: 400, color: color.muted }}>({advanced.length})</span>
+          </button>
+          {/* Hidden, not removed, so the values are still sent and saved as they are. */}
+          <div style={moreOpen ? s.stack(space.md) : { display: "none" }}>{block(advanced)}</div>
         </div>
       ) : null}
 

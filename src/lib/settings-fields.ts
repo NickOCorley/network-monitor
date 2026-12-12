@@ -4,7 +4,7 @@
  */
 
 export type SettingType = "text" | "number" | "bool" | "secret" | "choice";
-export type SettingSection = "network" | "monitoring" | "devices" | "logs" | "capture" | "ad" | "unifi" | "updates" | "notify";
+export type SettingSection = "network" | "monitoring" | "devices" | "logs" | "capture" | "ad" | "unifi" | "updates" | "notify" | "links";
 
 export type SettingField = {
   key: string;
@@ -26,6 +26,10 @@ export type SettingField = {
   showWhen?: { key: string; values: string[] };
   /** Overrides `hint` while another field has a given value: { key, hints: { value: hint } }. */
   hintWhen?: { key: string; hints: Record<string, string> };
+  /** A subheading the field is listed under, in the order the groups first appear. */
+  group?: string;
+  /** Rarely changed: listed under "More options", closed until opened. */
+  advanced?: boolean;
 };
 
 export const SECTIONS: Record<SettingSection, { title: string; intro: string }> = {
@@ -61,6 +65,10 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
     title: "Email server",
     intro: "The mail server email notifications are sent through: your Exchange server, a Microsoft 365 SMTP relay connector, or any relay that accepts mail from this server. Webhooks don't need it.",
   },
+  links: {
+    title: "Links in notifications",
+    intro: "Email and webhook messages link each event to its device in the portal.",
+  },
   unifi: {
     title: "UniFi",
     intro: "Imports APs, switches and gateways from the controller, and records which AP or switch port each client is connected to.",
@@ -75,22 +83,21 @@ export const SETTING_FIELDS: SettingField[] = [
   // Network
   { key: "DNS_SERVERS", section: "network", label: "DNS servers", type: "text", default: "", placeholder: "10.0.0.10, 10.0.0.11", hint: "Your domain controllers, comma separated. Empty = the container's resolver.", wide: true },
   { key: "TCP_PROBE_PORTS", section: "network", label: "TCP fallback ports", type: "text", default: "445,3389,22,443,80", hint: "Tried when a host ignores ping. A refused connection still counts as up. Empty = ping only.", wide: true },
-  { key: "SCAN_CONCURRENCY", section: "network", label: "Parallel probes", type: "number", default: "64", min: 4, max: 512, hint: "How many addresses are probed at once." },
+  { key: "SCAN_CONCURRENCY", section: "network", label: "Parallel probes", type: "number", default: "64", min: 4, max: 512, hint: "How many addresses are probed at once.", advanced: true },
   { key: "NETBIOS_LOOKUP", section: "network", label: "Ask hosts for their name and MAC address over NetBIOS (UDP 137). Identifies Windows machines and Hyper-V VMs on any subnet.", type: "bool", default: "true" },
   { key: "OUI_AUTO_UPDATE", section: "network", label: "Download the IEEE vendor list weekly (needs internet access to standards-oui.ieee.org)", type: "bool", default: "true" },
 
   // Monitoring
-  { key: "TIME_ZONE", section: "monitoring", label: "Time zone", type: "text", default: "", placeholder: "America/New_York", hint: "For times shown in the portal and the hour automatic updates run. Empty = the server's time zone. Names like America/Chicago, Europe/London or UTC.", wide: true },
-  { key: "PING_INTERVAL_SEC", section: "monitoring", label: "Check every (seconds)", type: "number", default: "60", min: 15, max: 3600 },
-  { key: "DOWN_AFTER_FAILS", section: "monitoring", label: "Down after missed checks", type: "number", default: "2", min: 1, max: 20 },
-  { key: "SNMP_INTERVAL_MIN", section: "monitoring", label: "SNMP poll every (minutes)", type: "number", default: "5", min: 1, max: 1440 },
-  { key: "FDB_INTERVAL_MIN", section: "monitoring", label: "Switch port mapping every (minutes)", type: "number", default: "15", min: 5, max: 1440 },
-  { key: "IF_UTIL_PCT", section: "monitoring", label: "Port busy alert at (% of link speed)", type: "number", default: "80", min: 0, max: 100, hint: "Watched ports only (ones with a description, LAGs, or turned on by hand). 0 = off." },
-  { key: "IF_UTIL_MIN", section: "monitoring", label: "…for at least (minutes)", type: "number", default: "10", min: 0, max: 1440, hint: "Checked at each SNMP poll, so this rounds up to the poll interval." },
-  { key: "IF_ERROR_PCT", section: "monitoring", label: "Port errors alert at (% of packets)", type: "number", default: "0.1", min: 0, max: 100, decimals: true, hint: "CRC and other receive or send errors. At least 10 errors between two polls. 0 = off." },
-  { key: "IF_DISCARD_PCT", section: "monitoring", label: "Port discards alert at (% of packets)", type: "number", default: "1", min: 0, max: 100, decimals: true, hint: "Packets dropped, usually because the port is congested. 0 = off." },
-  { key: "CONFIG_BACKUP_HOURS", section: "monitoring", label: "Configuration backups every (hours)", type: "number", default: "24", min: 1, max: 168, hint: "A configuration change is noticed at the next backup. Hourly catches changes the same hour." },
-  { key: "TLS_SCAN_PORTS", section: "monitoring", label: "Certificate scan ports", type: "text", default: "443, 636, 3389", hint: "Read once a day on every monitored device that's up, to warn 30, 14 and 7 days before a certificate expires. Empty = off. HTTPS service checks are always read.", wide: true },
+  { key: "PING_INTERVAL_SEC", section: "monitoring", label: "Check every (seconds)", type: "number", default: "60", min: 15, max: 3600, group: "Device checks" },
+  { key: "DOWN_AFTER_FAILS", section: "monitoring", label: "Down after missed checks", type: "number", default: "2", min: 1, max: 20, group: "Device checks" },
+  { key: "SNMP_INTERVAL_MIN", section: "monitoring", label: "SNMP poll every (minutes)", type: "number", default: "5", min: 1, max: 1440, group: "Device checks" },
+  { key: "FDB_INTERVAL_MIN", section: "monitoring", label: "Switch port mapping every (minutes)", type: "number", default: "15", min: 5, max: 1440, group: "Device checks" },
+  { key: "IF_UTIL_PCT", section: "monitoring", label: "Port busy alert at (% of link speed)", type: "number", default: "80", min: 0, max: 100, hint: "Watched ports only (ones with a description, LAGs, or turned on by hand). 0 = off.", group: "Port alerts" },
+  { key: "IF_UTIL_MIN", section: "monitoring", label: "…for at least (minutes)", type: "number", default: "10", min: 0, max: 1440, hint: "Checked at each SNMP poll, so this rounds up to the poll interval.", group: "Port alerts" },
+  { key: "IF_ERROR_PCT", section: "monitoring", label: "Port errors alert at (% of packets)", type: "number", default: "0.1", min: 0, max: 100, decimals: true, hint: "CRC and other receive or send errors. At least 10 errors between two polls. 0 = off.", group: "Port alerts" },
+  { key: "IF_DISCARD_PCT", section: "monitoring", label: "Port discards alert at (% of packets)", type: "number", default: "1", min: 0, max: 100, decimals: true, hint: "Packets dropped, usually because the port is congested. 0 = off.", group: "Port alerts" },
+  { key: "CONFIG_BACKUP_HOURS", section: "monitoring", label: "Configuration backups every (hours)", type: "number", default: "24", min: 1, max: 168, hint: "A configuration change is noticed at the next backup. Hourly catches changes the same hour.", group: "Device checks" },
+  { key: "TLS_SCAN_PORTS", section: "monitoring", label: "Certificate scan ports", type: "text", default: "443, 636, 3389", hint: "Read once a day on every monitored device that's up, to warn 30, 14 and 7 days before a certificate expires. Empty = off. HTTPS service checks are always read.", wide: true, group: "Device checks" },
   // Monitored devices (its own form: src/app/(app)/settings/devices)
   { key: "MONITOR_SKIP_KINDS", section: "devices", label: "Device types not monitored", type: "text", default: "", hint: "Comma separated device types. Empty = every type is monitored." },
 
@@ -131,18 +138,19 @@ export const SETTING_FIELDS: SettingField[] = [
     max: 10000,
     hint: "For all captures together. Whatever the limit, at least 10% of the disk is always left free.",
   },
-  { key: "RETENTION_DAYS", section: "monitoring", label: "Keep history (days)", type: "number", default: "14", min: 1, max: 365 },
-  { key: "AUTO_REMOVE_DAYS", section: "monitoring", label: "Auto-delete devices unseen for (days)", type: "number", default: "0", min: 0, max: 3650, hint: "0 = never. Devices added by hand are kept." },
+  { key: "TIME_ZONE", section: "monitoring", label: "Time zone", type: "text", default: "", placeholder: "America/New_York", hint: "For times shown in the portal and the hour automatic updates run. Empty = the server's time zone. Names like America/Chicago, Europe/London or UTC.", wide: true, group: "History and time" },
+  { key: "RETENTION_DAYS", section: "monitoring", label: "Keep history (days)", type: "number", default: "14", min: 1, max: 365, group: "History and time" },
+  { key: "AUTO_REMOVE_DAYS", section: "monitoring", label: "Auto-delete devices unseen for (days)", type: "number", default: "0", min: 0, max: 3650, hint: "0 = never. Devices added by hand are kept.", group: "History and time" },
 
   // Active Directory
   { key: "AD_URL", section: "ad", label: "Server URL", type: "text", default: "", placeholder: "ldaps://dc01.corp.example.com:636", hint: "Use ldaps://<dc>:636. Most DCs refuse password binds over plain ldap:// (389) because they require LDAP signing.", wide: true },
   { key: "AD_BIND_USER", section: "ad", label: "Bind user", type: "text", default: "", placeholder: "svc-netmon@corp.example.com", hint: "user@domain, DOMAIN\\user, or just the account name (the domain is added)." },
   { key: "AD_BIND_PASSWORD", section: "ad", label: "Bind password", type: "secret", default: "" },
   { key: "AD_BASE_DN", section: "ad", label: "Search base", type: "text", default: "", placeholder: "DC=corp,DC=example,DC=com", wide: true },
-  { key: "AD_COMPUTER_FILTER", section: "ad", label: "Computer filter", type: "text", default: "(operatingSystem=*Server*)", hint: "LDAP filter added to “enabled computer accounts”. (objectClass=computer) imports workstations too.", wide: true },
-  { key: "AD_STALE_DAYS", section: "ad", label: "Skip accounts idle for (days)", type: "number", default: "90", min: 1, max: 3650 },
-  { key: "AD_INTERVAL_MIN", section: "ad", label: "Sync every (minutes)", type: "number", default: "60", min: 5, max: 1440 },
-  { key: "AD_VERIFY_TLS", section: "ad", label: "Verify the DC's TLS certificate (only if the VM trusts your internal CA)", type: "bool", default: "false" },
+  { key: "AD_COMPUTER_FILTER", section: "ad", label: "Computer filter", type: "text", default: "(operatingSystem=*Server*)", hint: "LDAP filter added to “enabled computer accounts”. (objectClass=computer) imports workstations too.", wide: true, advanced: true },
+  { key: "AD_STALE_DAYS", section: "ad", label: "Skip accounts idle for (days)", type: "number", default: "90", min: 1, max: 3650, advanced: true },
+  { key: "AD_INTERVAL_MIN", section: "ad", label: "Sync every (minutes)", type: "number", default: "60", min: 5, max: 1440, advanced: true },
+  { key: "AD_VERIFY_TLS", section: "ad", label: "Verify the DC's TLS certificate (only if the VM trusts your internal CA)", type: "bool", default: "false", advanced: true },
   { key: "AD_LOGIN", section: "ad", label: "Let domain users sign in to the portal", type: "bool", default: "false" },
   { key: "AD_DOMAIN", section: "ad", label: "Sign-in domain", type: "text", default: "", placeholder: "corp.example.com", hint: "“jdoe” signs in as jdoe@this-domain." },
   { key: "AD_LOGIN_GROUP", section: "ad", label: "Allowed group (DN)", type: "text", default: "", placeholder: "CN=Slice Network Monitor Users,OU=Groups,DC=corp,DC=example,DC=com", hint: "Nested membership counts. Empty = any enabled domain user.", wide: true },
@@ -192,8 +200,8 @@ export const SETTING_FIELDS: SettingField[] = [
     wide: true,
   },
   { key: "UNIFI_SITE", section: "unifi", label: "Site ID", type: "text", default: "default", hint: "From the controller's address bar: …/manage/site/default/… Not the display name." },
-  { key: "UNIFI_INTERVAL_MIN", section: "unifi", label: "Sync every (minutes)", type: "number", default: "10", min: 1, max: 1440 },
-  { key: "UNIFI_VERIFY_TLS", section: "unifi", label: "Verify the controller's TLS certificate (leave off for the self-signed certificate it ships with)", type: "bool", default: "false" },
+  { key: "UNIFI_INTERVAL_MIN", section: "unifi", label: "Sync every (minutes)", type: "number", default: "10", min: 1, max: 1440, advanced: true },
+  { key: "UNIFI_VERIFY_TLS", section: "unifi", label: "Verify the controller's TLS certificate (leave off for the self-signed certificate it ships with)", type: "bool", default: "false", advanced: true },
 
   // Notifications
   {
@@ -216,7 +224,7 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "SMTP_PASSWORD", section: "notify", label: "Password", type: "secret", default: "" },
   {
     key: "PORTAL_URL",
-    section: "notify",
+    section: "links",
     label: "Portal address, for links in notifications",
     type: "text",
     default: "",
@@ -224,7 +232,7 @@ export const SETTING_FIELDS: SettingField[] = [
     hint: "The address people open the portal at. Used by email and webhooks. Empty = notifications without links.",
     wide: true,
   },
-  { key: "SMTP_VERIFY_TLS", section: "notify", label: "Verify the mail server's TLS certificate (only if this server trusts your internal CA)", type: "bool", default: "false" },
+  { key: "SMTP_VERIFY_TLS", section: "notify", label: "Verify the mail server's TLS certificate (only if this server trusts your internal CA)", type: "bool", default: "false", advanced: true },
 ];
 
 export const FIELD_BY_KEY = new Map(SETTING_FIELDS.map((f) => [f.key, f]));
