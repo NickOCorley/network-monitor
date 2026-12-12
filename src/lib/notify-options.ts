@@ -36,7 +36,8 @@ export const GROUP_OPTIONS = [
 
 export const FORMAT_OPTIONS: { value: ChannelFormat; label: string; hint: string }[] = [
   { value: "teams", label: "Microsoft Teams", hint: "A Teams Workflows URL: in the channel, … → Workflows → “Post to a channel when a webhook request is received”." },
-  { value: "slack", label: "Slack-compatible", hint: "Slack incoming webhooks, Mattermost and Rocket.Chat. Discord too, with /slack at the end of its webhook URL." },
+  { value: "slack", label: "Slack-compatible", hint: "Slack incoming webhooks, Mattermost and Rocket.Chat." },
+  { value: "discord", label: "Discord", hint: "A Discord webhook URL: Server Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL." },
   { value: "text", label: "Plain text", hint: "The message as the request body, with a Title header: ntfy topics (https://ntfy.example.com/netmon) and similar." },
   { value: "json", label: "JSON", hint: "Every event with its fields, for your own scripts, Home Assistant, n8n or Power Automate." },
 ];
@@ -70,6 +71,16 @@ export function wants(ch: ChannelFilter, e: { type: EventType; severity: EventSe
   if (e.kind !== null && ch.kindMode !== "all" && ch.deviceKinds.includes(e.kind) !== (ch.kindMode === "only")) return false;
   if (e.tags !== null && ch.tagMode !== "all" && ch.tags.length && ch.tags.some((t) => hasTag(e.tags!, t)) !== (ch.tagMode === "only")) return false;
   return true;
+}
+
+/** Whether a URL is a Discord webhook, which takes only its own JSON (or Slack's, at …/slack). */
+export function isDiscordWebhook(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return /(^|\.)(discord|discordapp)\.com$/i.test(u.hostname) && u.pathname.startsWith("/api/webhooks/");
+  } catch {
+    return false;
+  }
 }
 
 /** Email addresses from a comma, semicolon or space separated list. */

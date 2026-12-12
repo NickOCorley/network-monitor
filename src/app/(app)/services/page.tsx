@@ -68,7 +68,7 @@ export default async function ServicesPage() {
         {certs.length ? <CertificateTable rows={certs} showDevice /> : <Empty title="No certificates found yet">The first scan runs shortly after start-up; Scan now runs it straight away.</Empty>}
       </Panel>
 
-      <JobsTable names={["services", "certificates"]} title="Checking" />
+      <JobsTable names={["services", "certificates"]} title="Checking" fold={false} />
     </Page>
   );
 }

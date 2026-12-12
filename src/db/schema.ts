@@ -497,7 +497,7 @@ export const internetOutages = pgTable(
 
 export type EventType = (typeof events.$inferSelect)["type"];
 export type EventSeverity = (typeof events.$inferSelect)["severity"];
-export type ChannelFormat = "json" | "teams" | "slack" | "text";
+export type ChannelFormat = "json" | "teams" | "slack" | "discord" | "text";
 
 /**
  * Where notifications go: an email list (sent through the SMTP server in Settings → Notifications)
@@ -511,7 +511,7 @@ export const notificationChannels = pgTable("notification_channels", {
   kind: text().$type<"email" | "webhook">().notNull(),
   /** Email: addresses, comma separated. */
   recipients: text().notNull().default(""),
-  /** Webhook: the URL, encrypted (Teams and Slack URLs carry their own secret). */
+  /** Webhook: the URL, encrypted (Teams, Slack and Discord URLs carry their own secret). */
   url: text(),
   /** Webhook: the body to send. */
   format: text().$type<ChannelFormat>().notNull().default("json"),

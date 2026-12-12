@@ -64,13 +64,16 @@ export function Field({
   children: ReactNode;
   style?: CSSProperties;
 }) {
+  // Three rows (label, control, hint) on the parent's grid lines when it's a grid (FormGrid): a label
+  // that wraps to two lines makes every label in that row as tall, so the boxes line up. Anywhere
+  // else, subgrid has no parent grid to follow and the rows just stack.
   return (
-    <div style={{ ...s.stack(6), minWidth: 0, ...style }}>
-      <label htmlFor={htmlFor} style={{ fontSize: "0.92rem", fontWeight: 650, color: onDark ? color.onBrand : color.ink }}>
+    <div style={{ display: "grid", gridRow: "span 3", gridTemplateRows: "subgrid", gridTemplateColumns: "minmax(0, 1fr)", rowGap: 6, alignContent: "start", minWidth: 0, ...style }}>
+      <label htmlFor={htmlFor} style={{ alignSelf: "end", fontSize: "0.92rem", fontWeight: 650, color: onDark ? color.onBrand : color.ink }}>
         {label}
         {optional ? <span style={{ fontWeight: 400, color: onDark ? color.onBrandMuted : color.muted }}> (optional)</span> : null}
       </label>
-      {children}
+      <div style={{ ...s.stack(6), minWidth: 0 }}>{children}</div>
       {hint && !error ? (
         <span id={`${htmlFor}-hint`} style={{ ...s.small, color: onDark ? color.onBrandMuted : color.muted }}>
           {hint}

@@ -12,8 +12,8 @@ import { channelSummary, FORMAT_OPTIONS } from "@/lib/notify-options";
 import { Badge } from "@/ui/components";
 import { Notice } from "@/ui/notice";
 import { color, s, space } from "@/ui/theme";
-import { JobsTable, SectionForm } from "../shared";
-import { ChannelActions, ChannelForm, type ChannelView } from "./notification-forms";
+import { fieldStates, JobsTable, SectionForm } from "../shared";
+import { ChannelActions, EmailServerProvider, NotificationToolbar, type ChannelView } from "./notification-forms";
 
 export const metadata: Metadata = { title: "Notifications · Settings" };
 
@@ -21,20 +21,27 @@ export default async function NotificationsPage() {
   const rows = await db().select().from(notificationChannels).orderBy(asc(notificationChannels.id));
   const now = Date.now();
   const needsSmtp = rows.some((r) => r.kind === "email") && !config.smtp.configured;
+  const smtp = config.smtp;
+  const email = {
+    configured: smtp.configured,
+    summary: smtp.configured ? `${smtp.host}:${smtp.port}, from ${smtp.from}` : "",
+    fields: fieldStates("notify"),
+  };
 
   return (
-    <>
+    <EmailServerProvider value={email}>
       <AutoRefresh seconds={30} />
-      <Panel title="Where notifications go" pad={false}>
+      <Panel title="Where notifications go" pad={false} actions={<NotificationToolbar />}>
         <div style={{ padding: "14px 18px 0", ...s.stack(space.sm) }}>
           <p style={s.small}>
             Each destination gets the events it asks for from the event log, as one message per burst. New destinations start with what happens from now on. A failed send is retried, with anything that
             happened meanwhile, from 1 minute up to every 15 minutes.
           </p>
-          {needsSmtp ? <Notice tone="warn">Email destinations can&apos;t send until the email server below has an SMTP server and From address.</Notice> : null}
+          {email.configured ? <p style={{ ...s.small, fontSize: "0.85rem" }}>Email goes through {email.summary}.</p> : null}
+          {needsSmtp ? <Notice tone="warn">Email destinations can&apos;t send until the email server is set up. Open Email server above.</Notice> : null}
         </div>
         {rows.length === 0 ? (
-          <Empty title="No destinations yet">Add an email list or a webhook below to hear about outages without watching the portal.</Empty>
+          <Empty title="No destinations yet">Use Add destination to send outages to an email list, Teams, Slack, Discord or any webhook, without watching the portal.</Empty>
         ) : (
           <div style={{ paddingTop: 14 }}>
             <TableWrap>
@@ -105,13 +112,9 @@ export default async function NotificationsPage() {
         )}
       </Panel>
 
-      <Panel title="Add a destination">
-        <ChannelForm />
-      </Panel>
-
-      <SectionForm section="notify" testLabel="Save and test connection" />
+      <SectionForm section="links" />
 
       <JobsTable names={["notify"]} title="Sending" />
-    </>
+    </EmailServerProvider>
   );
 }

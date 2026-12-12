@@ -8,6 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
+import { fullScreenStyle, useFullScreen } from "@/components/full-screen";
 import { Button } from "@/components/interactive";
 import { Checkbox, Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -88,6 +89,7 @@ export function SshTerminal({ deviceId, label, hasLogin, username }: { deviceId:
   const sending = useRef(false);
   const [phase, setPhase] = useState<Phase>(hasLogin ? { kind: "connecting" } : { kind: "login" });
   const [note, setNote] = useState<string | null>(null);
+  const [full, setFull] = useFullScreen("nm-terminal-full");
 
   /** Keystrokes go out in order, batched while a request is in flight. */
   const flush = useCallback(async () => {
@@ -175,6 +177,9 @@ export function SshTerminal({ deviceId, label, hasLogin, username }: { deviceId:
       close();
       setPhase({ kind: "connecting" });
       setNote(null);
+      // xterm measures its font when it opens, so it opens once its box is on screen, not while the
+      // login form hides it (a hidden box measures as nothing, and the rows come out wrong).
+      if (!term.current) await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const { t, fit } = await ensureTerm();
       fit.fit();
       t.reset();
@@ -208,10 +213,9 @@ export function SshTerminal({ deviceId, label, hasLogin, username }: { deviceId:
     [close, deviceId, ensureTerm, label],
   );
 
-  // Connect straight away when a login is saved; disconnect when leaving the page.
+  // Connect straight away when a login is saved (otherwise the login form shows); disconnect when leaving the page.
   useEffect(() => {
     if (hasLogin) void connect();
-    else void ensureTerm();
     const leave = () => close(true);
     window.addEventListener("pagehide", leave);
     return () => {
@@ -223,23 +227,44 @@ export function SshTerminal({ deviceId, label, hasLogin, username }: { deviceId:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Fit the terminal to its box whenever the box changes: window resizes, full screen, a phone's keyboard.
   useEffect(() => {
-    const onResize = () => term.current?.fit.fit();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const el = host.current;
+    if (!el) return;
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (el.offsetHeight) term.current?.fit.fit();
+      });
+    });
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+    };
   }, []);
+
+  useEffect(() => {
+    if (phase.kind === "open") term.current?.t.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keep typing after switching full screen
+  }, [full]);
 
   const statusText = phase.kind === "open" ? "Connected" : phase.kind === "connecting" ? "Connecting…" : phase.kind === "login" ? "Not connected" : "Disconnected";
   const statusColor = phase.kind === "open" ? color.ok : phase.kind === "closed" ? color.muted : color.warn;
 
   return (
-    <div style={s.stack(space.md)}>
-      <div style={s.between(space.sm)}>
-        <span style={{ ...s.row(8), ...s.small, fontWeight: 600 }}>
-          <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: "50%", background: statusColor, boxShadow: `0 0 0 3px ${mix(statusColor, 22)}` }} />
+    <div style={full ? fullScreenStyle : s.stack(space.md)}>
+      <div style={{ ...s.between(space.sm), flex: "none" }}>
+        <span style={{ ...s.row(8), ...s.small, fontWeight: 600, minWidth: 0 }}>
+          <span aria-hidden="true" style={{ flex: "none", width: 9, height: 9, borderRadius: "50%", background: statusColor, boxShadow: `0 0 0 3px ${mix(statusColor, 22)}` }} />
+          {full ? <strong style={{ color: color.ink, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</strong> : null}
           <span role="status">{statusText}</span>
         </span>
         <div style={s.row(space.sm)}>
+          <Button variant="ghost" onClick={() => setFull(!full)} aria-pressed={full}>
+            {full ? "Exit full screen" : "Full screen"}
+          </Button>
           {phase.kind === "open" ? (
             <Button variant="secondary" onClick={() => close()}>
               Disconnect
@@ -259,19 +284,22 @@ export function SshTerminal({ deviceId, label, hasLogin, username }: { deviceId:
       {phase.kind === "closed" && phase.hostKeyChanged ? <Notice tone="bad">{phase.reason}</Notice> : null}
       {phase.kind === "login" ? <LoginForm defaultUser={username} onSubmit={(l) => void connect(l)} /> : null}
 
+      {phase.kind === "login" && full ? <div style={{ flex: 1 }} /> : null}
       <div
         style={{
           background: TERM_THEME.background,
           borderRadius: radius.lg,
           border: `1px solid ${color.border}`,
           padding: "10px 6px 6px 12px",
-          boxShadow: `0 12px 32px ${mix(color.ink, 12)}`,
-          display: phase.kind === "login" ? "none" : "block",
+          boxShadow: full ? "none" : `0 12px 32px ${mix(color.ink, 12)}`,
+          display: phase.kind === "login" ? "none" : "flex",
+          flexDirection: "column",
+          ...(full ? { flex: 1, minHeight: 0 } : null),
         }}
       >
-        <div ref={host} style={{ height: "min(70vh, 720px)", minHeight: 280 }} onClick={() => term.current?.t.focus()} />
+        <div ref={host} style={full ? { flex: 1, minHeight: 0 } : { height: "min(70vh, 720px)", minHeight: 280 }} onClick={() => term.current?.t.focus()} />
       </div>
-      {phase.kind !== "login" ? (
+      {phase.kind !== "login" && !full ? (
         <p style={{ ...s.small, fontSize: "0.82rem" }}>
           Ctrl+C interrupts, or copies when text is selected. Ctrl+V or right-click pastes; right-click copies a selection.
         </p>

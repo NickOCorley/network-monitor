@@ -9,7 +9,7 @@ export default function JobsPage() {
   return (
     <>
       <AutoRefresh seconds={15} />
-      <JobsTable names={JOB_NAMES} />
+      <JobsTable names={JOB_NAMES} fold={false} />
     </>
   );
 }

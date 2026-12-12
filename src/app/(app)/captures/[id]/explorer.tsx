@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Panel } from "@/components/bits";
+import { fullScreenStyle, useFullScreen } from "@/components/full-screen";
 import { Button } from "@/components/interactive";
 import { scrollArea } from "@/components/scroll";
 import { DISPLAY_FILTER_EXAMPLES, SPAN_OPTIONS } from "@/lib/capture-options";
@@ -43,12 +44,15 @@ async function getJson<T>(url: string, signal: AbortSignal): Promise<T & { error
 
 export function Explorer({
   captureId,
+  name,
   tz,
   now,
   initial,
   timeline,
 }: {
   captureId: number;
+  /** The capture's name, shown at the top in full screen. */
+  name: string;
   tz: string;
   /** The server's clock when the page was made, so the first render matches. */
   now: number;
@@ -68,6 +72,7 @@ export function Explorer({
   const [colors, setColors] = useState(true);
   const detailAbort = useRef<AbortController | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
+  const [full, setFull] = useFullScreen("nm-capture-full");
 
   const go = useCallback((patch: Partial<View>) => setQ((old) => mk({ end: old.end, span: old.span, filter: old.filter, ...patch }, old.n + 1, Date.now())), []);
   const applyFilter = useCallback(
@@ -190,9 +195,22 @@ export function Explorer({
   const filterLook = !draft.trim() ? null : checked ? (checked.error ? { background: mix(color.bad, 14), borderColor: color.bad } : { background: mix(color.ok, 14), borderColor: color.ok }) : null;
   const exportHref = `/api/captures/${captureId}/export?${qs(q)}`;
 
+  // Full screen: the controls stay at the top (scrolling themselves on a short screen), and the
+  // packets, statistics or files fill the rest, scrolling inside.
+  const fill = { flex: 1, minHeight: 0 } as const;
+  const scrolls = { ...fill, overflow: "auto", ...scrollArea } as const;
+
   return (
-    <div style={s.stack(space.md)}>
-      <Panel>
+    <div style={full ? fullScreenStyle : s.stack(space.md)}>
+      {full ? (
+        <div style={{ ...s.between(space.sm), flex: "none" }}>
+          <strong style={{ color: color.ink, fontSize: "1.05rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{name}</strong>
+          <Button variant="secondary" onClick={() => setFull(false)} aria-pressed>
+            Exit full screen
+          </Button>
+        </div>
+      ) : null}
+      <Panel style={full ? { flex: "none", maxHeight: "40%", overflow: "auto", ...scrollArea } : undefined}>
         <div style={s.stack(space.md)}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "center" }}>
             <div style={{ width: 150 }}>
@@ -221,6 +239,11 @@ export function Explorer({
               />
             </label>
             <div style={{ flex: "1 1 0" }} />
+            {full ? null : (
+              <Button variant="secondary" onClick={() => setFull(true)} aria-pressed={false}>
+                Full screen
+              </Button>
+            )}
             <a href={exportHref} download style={{ ...buttonStyle("primary"), textDecoration: "none" }} title="One .pcapng file with this window's packets (only those the filter matches, if there is one)">
               Download for Wireshark{q.filter ? " (filtered)" : ""}
             </a>
@@ -271,7 +294,7 @@ export function Explorer({
         </div>
       </Panel>
 
-      <div role="tablist" style={{ ...s.row(6), borderBottom: `1px solid ${color.border}` }}>
+      <div role="tablist" style={{ ...s.row(6), flex: "none", flexWrap: "nowrap", borderBottom: `1px solid ${color.border}` }}>
         {(
           [
             ["packets", "Packets"],
@@ -303,10 +326,12 @@ export function Explorer({
       </div>
 
       {tab === "packets" ? (
-        <>
+        <div style={full ? { ...fill, display: "flex", flexDirection: "column", gap: 10 } : { display: "contents" }}>
           {list.error ? <Notice tone="bad">{list.error}</Notice> : null}
           <Panel
             pad={false}
+            style={full ? { flex: sel ? "1 1 50%" : 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" } : undefined}
+            bodyStyle={full ? { ...fill, display: "flex", flexDirection: "column" } : undefined}
             title={
               <span style={{ fontSize: "0.95rem" }}>
                 {list.loading && !list.rows.length ? "Reading…" : `${list.rows.length.toLocaleString("en-US")}${list.next ? "+" : ""} packet${list.rows.length === 1 ? "" : "s"}`}
@@ -326,7 +351,7 @@ export function Explorer({
               </button>
             }
           >
-            <div ref={tableRef} tabIndex={0} onKeyDown={onTableKey} aria-label="Packets" style={{ maxHeight: "48vh", minHeight: 160, overflow: "auto", ...scrollArea, outline: "none" }}>
+            <div ref={tableRef} tabIndex={0} onKeyDown={onTableKey} aria-label="Packets" style={{ ...(full ? { flex: 1, minHeight: 0 } : { maxHeight: "48vh", minHeight: 160 }), overflow: "auto", ...scrollArea, outline: "none" }}>
               <table style={{ width: "100%", minWidth: 980, borderCollapse: "collapse", tableLayout: "fixed", fontFamily: font.mono, fontSize: "0.8rem" }}>
                 <colgroup>
                   <col style={{ width: 70 }} />
@@ -389,6 +414,8 @@ export function Explorer({
 
           {sel ? (
             <Panel
+              style={full ? { flex: "1 1 50%", minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" } : undefined}
+              bodyStyle={full ? scrolls : undefined}
               title={<span style={{ fontSize: "0.95rem" }}>Packet {selIndex} · {packetClock(sel.time, tz, true)}</span>}
               actions={
                 <div style={s.row(6)}>
@@ -414,13 +441,13 @@ export function Explorer({
               )}
             </Panel>
           ) : list.rows.length ? (
-            <p style={{ margin: 0, color: color.muted, fontSize: "0.86rem" }}>Pick a packet to see its details and bytes. The arrow keys move through the list.</p>
+            <p style={{ margin: 0, flex: "none", color: color.muted, fontSize: "0.86rem" }}>Pick a packet to see its details and bytes. The arrow keys move through the list.</p>
           ) : null}
-        </>
+        </div>
       ) : null}
 
       {tab === "stats" ? (
-        <Panel>
+        <Panel style={full ? { ...fill, display: "flex", flexDirection: "column" } : undefined} bodyStyle={full ? { ...scrolls, padding: 18 } : undefined}>
           {!stats || stats.loading ? (
             <p style={{ margin: 0, color: color.muted }}>Counting the window&apos;s packets… (a long window takes a while)</p>
           ) : stats.error ? (
@@ -432,7 +459,7 @@ export function Explorer({
       ) : null}
 
       {tab === "files" ? (
-        <Panel pad={false} title={<span style={{ fontSize: "0.95rem" }}>Files in this window</span>}>
+        <Panel pad={false} style={full ? { ...fill, display: "flex", flexDirection: "column" } : undefined} bodyStyle={full ? scrolls : undefined} title={<span style={{ fontSize: "0.95rem" }}>Files in this window</span>}>
           <div style={{ padding: "10px 18px", color: color.muted, fontSize: "0.86rem", borderBottom: `1px solid ${color.border}` }}>
             The capture is saved as a new file every 5 minutes (sooner when one reaches 256 MB). Each downloads as it is, unfiltered.
           </div>

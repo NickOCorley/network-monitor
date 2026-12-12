@@ -24,7 +24,7 @@ export const SETTINGS_NAV: { group: string; items: NavEntry[] }[] = [
       { key: "network", href: "/settings/network", label: "Network and DNS", blurb: "DNS servers for names, and fallback ports for hosts that drop ping." },
       { key: "devices", href: "/settings/devices", label: "Monitored devices", blurb: "Which device types are monitored, devices hidden by MAC address, and devices set to be monitored anyway." },
       { key: "monitoring", href: "/settings/monitoring", label: "Checks and history", blurb: "How often devices are checked, when they count as down, and how long history is kept." },
-      { key: "notifications", href: "/settings/notifications", label: "Notifications", blurb: "Email and webhooks (Teams, Slack, ntfy) when devices go down or have problems." },
+      { key: "notifications", href: "/settings/notifications", label: "Notifications", blurb: "Email and webhooks (Teams, Slack, Discord, ntfy) when devices go down or have problems." },
       { key: "logs", href: "/settings/logs", label: "Syslog and traps", blurb: "Receive logs and SNMP traps from devices, and which ones become events." },
       { key: "capture", href: "/settings/capture", label: "Packet capture", blurb: "How many days and how much disk the packet captures keep." },
       { key: "jobs", href: "/settings/jobs", label: "Background jobs", blurb: "What ran, when, and whether it worked. Run any job now." },
