@@ -16,8 +16,8 @@ import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { encrypt, saveSettings } from "@/lib/settings-store";
 import { applyMonitoringRules } from "@/lib/monitoring";
-import { deliver, testEvents, verifySmtp } from "@/lib/notify";
-import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, parseRecipients, SEVERITY_OPTIONS, TAG_MODE_OPTIONS, type KindMode } from "@/lib/notify-options";
+import { channelUrl, deliver, testEvents, verifySmtp } from "@/lib/notify";
+import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, isDiscordWebhook, KIND_MODE_OPTIONS, parseRecipients, SEVERITY_OPTIONS, TAG_MODE_OPTIONS, type KindMode } from "@/lib/notify-options";
 import { cleanTags } from "@/lib/tags";
 import { canonicalTags } from "@/lib/device-filters";
 import { backupDevice } from "@/lib/ssh";
@@ -753,6 +753,18 @@ function readChannel(fd: FormData, existing?: NotificationChannel) {
     const f = field(fd, "format");
     if (FORMAT_OPTIONS.some((o) => o.value === f)) format = f as ChannelFormat;
     else fieldErrors.format = "Pick what to send.";
+    // Discord refuses any other body (Slack's works too, but only at …/slack).
+    if (format === "json" || format === "text" || format === "teams") {
+      let target = raw;
+      if (!target && existing?.url) {
+        try {
+          target = channelUrl(existing);
+        } catch {
+          // Unreadable saved URL: sending will say so.
+        }
+      }
+      if (isDiscordWebhook(target)) fieldErrors.format = "That's a Discord webhook: pick Discord.";
+    }
   }
 
   const types = fd.getAll("types").map(String).filter((t): t is EventType => (CHANNEL_TYPE_VALUES as string[]).includes(t));

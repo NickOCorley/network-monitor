@@ -1,6 +1,7 @@
 /**
  * Sending notifications: email through the SMTP server in Settings → Notifications, and webhooks
- * (generic JSON, Microsoft Teams Workflows, Slack-compatible, or plain text for ntfy and the like).
+ * (generic JSON, Microsoft Teams Workflows, Slack-compatible, Discord, or plain text for ntfy and the
+ * like).
  * One call sends a batch of events as one message. The notify job (src/poller/notify.ts) decides
  * what goes in a batch.
  */
@@ -135,6 +136,41 @@ async function sendEmail(to: string[], events: NotifyEvent[]): Promise<string> {
 
 /* ------------------------------ Webhooks ------------------------------ */
 
+/**
+ * A Discord webhook message: the title as text, then one embed per event, colored by severity.
+ * Discord refuses the whole message past its limits: 10 embeds, 4096 characters in a description,
+ * 6000 across all embeds, 2000 in the text. Mentions are switched off, so a syslog line saying
+ * @everyone doesn't ping the server.
+ */
+function discordMessage(events: NotifyEvent[], title: string) {
+  const MAX_EMBEDS = 10;
+  const color = (s: EventSeverity) => parseInt(hex[s].slice(1), 16);
+  const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  // A ``` inside the detail would end the code block early.
+  const fence = (lines: string[]) => "```diff\n" + lines.join("\n").replace(/```/g, "`​``") + "\n```";
+
+  let budget = 5800;
+  const embeds: object[] = [];
+  const shown = events.slice(0, MAX_EMBEDS);
+  // An even share each, so one long configuration diff doesn't crowd out the rest.
+  const share = Math.floor(budget / shown.length);
+  for (const e of shown) {
+    const name = cut(e.label || APP, 256);
+    const lines = detailLines(e);
+    let description = lines.length ? `${e.message}\n${fence(lines)}` : e.message;
+    const room = Math.min(4096, share - name.length, budget - name.length);
+    if (room < 200) break;
+    if (description.length > room) description = lines.length && room > e.message.length + 40 ? `${cut(description, room - 4)}\n\`\`\`` : cut(e.message, room);
+    budget -= name.length + description.length;
+    const url = deviceUrl(e);
+    embeds.push({ title: name, description, color: color(e.severity), timestamp: e.at.toISOString(), ...(url ? { url } : {}) });
+  }
+
+  const more = events.length - embeds.length;
+  const content = [`**${cut(title, 1800)}**`, more ? `…and ${more} more.` : null, eventsUrl() ? `[Open the event log](<${eventsUrl()}>)` : null].filter(Boolean).join("\n");
+  return { content, embeds, allowed_mentions: { parse: [] } };
+}
+
 function webhookBody(format: ChannelFormat, events: NotifyEvent[]): { body: string; type: string; headers?: Record<string, string> } {
   const title = headline(events);
   const shown = events.slice(0, MAX_LINES);
@@ -155,6 +191,8 @@ function webhookBody(format: ChannelFormat, events: NotifyEvent[]): { body: stri
       if (eventsUrl()) rows.push(`<${eventsUrl()}|Open the event log>`);
       return { body: JSON.stringify({ text: `*${title}*\n${rows.join("\n")}` }), type: "application/json" };
     }
+    case "discord":
+      return { body: JSON.stringify(discordMessage(events, title)), type: "application/json" };
     case "teams": {
       const colorOf: Record<EventSeverity, string> = { bad: "Attention", warn: "Warning", ok: "Good", info: "Accent" };
       const card = {
