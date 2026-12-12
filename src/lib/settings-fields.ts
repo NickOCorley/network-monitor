@@ -4,7 +4,7 @@
  */
 
 export type SettingType = "text" | "number" | "bool" | "secret" | "choice";
-export type SettingSection = "network" | "monitoring" | "ad" | "unifi" | "updates" | "notify";
+export type SettingSection = "network" | "monitoring" | "devices" | "logs" | "capture" | "ad" | "unifi" | "updates" | "notify";
 
 export type SettingField = {
   key: string;
@@ -16,6 +16,8 @@ export type SettingField = {
   placeholder?: string;
   min?: number;
   max?: number;
+  /** type "number": allow decimals (0.1), not just whole numbers. */
+  decimals?: boolean;
   /** Narrow fields share a row with others. */
   wide?: boolean;
   /** type "choice": the allowed values, shown as selectable cards. */
@@ -34,6 +36,18 @@ export const SECTIONS: Record<SettingSection, { title: string; intro: string }> 
   monitoring: {
     title: "Checks and history",
     intro: "How often devices are checked, how long history is kept, and the time zone for times shown in the portal.",
+  },
+  devices: {
+    title: "Device types to monitor",
+    intro: "Devices of the types left unticked aren't checked and are hidden from the lists. Subnet sweeps, MAC lookups and SNMP discovery still run on every device, so a device that turns out to be one of the ticked types (a switch that only says so over SNMP) starts being monitored by itself.",
+  },
+  logs: {
+    title: "Syslog and traps",
+    intro: "Devices can send their logs (syslog, UDP 514) and SNMP traps (UDP 162) to this server. They're listed on the Logs page and on each device's page; serious ones become events, which notifications can send.",
+  },
+  capture: {
+    title: "Packet capture",
+    intro: "How much the captures on the Captures page keep. Files are deleted oldest first when they are older than the days below, or when all captures together pass the storage limit.",
   },
   ad: {
     title: "Active Directory",
@@ -71,6 +85,52 @@ export const SETTING_FIELDS: SettingField[] = [
   { key: "DOWN_AFTER_FAILS", section: "monitoring", label: "Down after missed checks", type: "number", default: "2", min: 1, max: 20 },
   { key: "SNMP_INTERVAL_MIN", section: "monitoring", label: "SNMP poll every (minutes)", type: "number", default: "5", min: 1, max: 1440 },
   { key: "FDB_INTERVAL_MIN", section: "monitoring", label: "Switch port mapping every (minutes)", type: "number", default: "15", min: 5, max: 1440 },
+  { key: "IF_UTIL_PCT", section: "monitoring", label: "Port busy alert at (% of link speed)", type: "number", default: "80", min: 0, max: 100, hint: "Watched ports only (ones with a description, LAGs, or turned on by hand). 0 = off." },
+  { key: "IF_UTIL_MIN", section: "monitoring", label: "…for at least (minutes)", type: "number", default: "10", min: 0, max: 1440, hint: "Checked at each SNMP poll, so this rounds up to the poll interval." },
+  { key: "IF_ERROR_PCT", section: "monitoring", label: "Port errors alert at (% of packets)", type: "number", default: "0.1", min: 0, max: 100, decimals: true, hint: "CRC and other receive or send errors. At least 10 errors between two polls. 0 = off." },
+  { key: "IF_DISCARD_PCT", section: "monitoring", label: "Port discards alert at (% of packets)", type: "number", default: "1", min: 0, max: 100, decimals: true, hint: "Packets dropped, usually because the port is congested. 0 = off." },
+  { key: "CONFIG_BACKUP_HOURS", section: "monitoring", label: "Configuration backups every (hours)", type: "number", default: "24", min: 1, max: 168, hint: "A configuration change is noticed at the next backup. Hourly catches changes the same hour." },
+  { key: "TLS_SCAN_PORTS", section: "monitoring", label: "Certificate scan ports", type: "text", default: "443, 636, 3389", hint: "Read once a day on every monitored device that's up, to warn 30, 14 and 7 days before a certificate expires. Empty = off. HTTPS service checks are always read.", wide: true },
+  // Monitored devices (its own form: src/app/(app)/settings/devices)
+  { key: "MONITOR_SKIP_KINDS", section: "devices", label: "Device types not monitored", type: "text", default: "", hint: "Comma separated device types. Empty = every type is monitored." },
+
+  { key: "LOG_RECEIVER", section: "logs", label: "Receive syslog and traps", type: "bool", default: "true", hint: "Listens on UDP 514 (syslog) and UDP 162 (SNMP v1 and v2c traps)." },
+  { key: "TRAP_COMMUNITY", section: "logs", label: "Trap community", type: "secret", default: "", hint: "Only accept traps sent with this community. Empty = any.", showWhen: { key: "LOG_RECEIVER", values: ["true"] } },
+  {
+    key: "LOG_EVENT_LEVEL",
+    section: "logs",
+    label: "Make an event for",
+    type: "choice",
+    default: "2",
+    showWhen: { key: "LOG_RECEIVER", values: ["true"] },
+    options: [
+      { value: "off", label: "Nothing", hint: "Keep them on the Logs page only." },
+      { value: "2", label: "Critical and worse", hint: "Syslog levels 0–2, and restart traps." },
+      { value: "3", label: "Errors and worse", hint: "Adds level 3: link down messages, failed logins on some devices. Busier." },
+      { value: "4", label: "Warnings and worse", hint: "Adds level 4 and every trap that isn't a link change." },
+    ],
+  },
+  { key: "LOG_KEEP_DAYS", section: "logs", label: "Keep messages (days)", type: "number", default: "14", min: 1, max: 365, showWhen: { key: "LOG_RECEIVER", values: ["true"] } },
+  {
+    key: "CAPTURE_KEEP_DAYS",
+    section: "capture",
+    label: "Keep captures (days)",
+    type: "number",
+    default: "14",
+    min: 1,
+    max: 90,
+    hint: "The most that is kept. The storage limit below usually decides first on a busy link: the oldest files go first.",
+  },
+  {
+    key: "CAPTURE_MAX_GB",
+    section: "capture",
+    label: "Storage limit (GB)",
+    type: "number",
+    default: "50",
+    min: 1,
+    max: 10000,
+    hint: "For all captures together. Whatever the limit, at least 10% of the disk is always left free.",
+  },
   { key: "RETENTION_DAYS", section: "monitoring", label: "Keep history (days)", type: "number", default: "14", min: 1, max: 365 },
   { key: "AUTO_REMOVE_DAYS", section: "monitoring", label: "Auto-delete devices unseen for (days)", type: "number", default: "0", min: 0, max: 3650, hint: "0 = never. Devices added by hand are kept." },
 

@@ -22,13 +22,24 @@ RUN npm run build
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=8080 HOSTNAME=0.0.0.0
-RUN apk add --no-cache openssl \
+# setcap: the app (not root) may listen on UDP 514 and 162 for syslog and traps, also on the
+# server's own network (LAN mode), where ports below 1024 otherwise need root.
+# tshark: the Captures page reads capture files with it. dumpcap (same package) records them in the
+# "capture" container, which runs this image with CAP_NET_RAW and CAP_NET_ADMIN: the app user may
+# run it (wireshark group), and it gets only those two capabilities. The portal never runs dumpcap.
+RUN apk add --no-cache openssl iputils-tracepath libcap-utils tshark \
+ && setcap cap_net_bind_service=+ep "$(readlink -f "$(command -v node)")" \
+ && setcap cap_net_raw,cap_net_admin=eip /usr/bin/dumpcap \
+ && apk del libcap-utils \
  && addgroup -S -g 1001 nodejs && adduser -S -u 1001 -G nodejs nextjs \
- && mkdir -p /app/tls && chown nextjs:nodejs /app/tls && chmod 0700 /app/tls
+ && addgroup nextjs wireshark \
+ && mkdir -p /app/tls /captures && chown nextjs:nodejs /app/tls /captures && chmod 0700 /app/tls && chmod 0750 /captures
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/server/https.mjs ./https.mjs
+# The capture container's agent (see compose.yaml).
+COPY --from=builder --chown=nextjs:nodejs /app/server/capture.mjs ./capture.mjs
 USER nextjs
 EXPOSE 8080
 # HTTPS (and plain HTTP redirected to it) on $PORT; Next.js on a private port behind it.

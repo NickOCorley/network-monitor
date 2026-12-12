@@ -14,6 +14,14 @@ container, and nothing calls out to the internet.
 | **SNMP** | You add credential profiles (v1/v2c/v3). Discovery tries them on every device. Devices that answer get system info and uptime (reboots are logged), interfaces with in/out traffic charts, and for switches the MAC table, so each device shows the switch port it's plugged into. Router/firewall ARP tables fill in MACs across subnets. Good for the Sophos firewall and the managed switches. |
 | **UniFi** | Imports APs, switches and gateways (model, firmware, state, client count) from the controller. Clients are matched to known devices to fill in MACs, names and which AP or switch port they're on. |
 | **Identification** | Finds each device's MAC address (NetBIOS for Windows hosts and Hyper-V VMs on any subnet, the router's ARP table over SNMP, UniFi, or the VM's own ARP table in LAN mode), names the vendor from the IEEE registry (downloaded weekly, 54,000+ prefixes), and guesses the type from it: Hyper-V/VMware → VM, Synology/QNAP → storage, Brother/Ricoh → printer, Espressif/Hikvision → IoT, and so on. Randomized phone MACs are labeled as such. |
+| **Service checks** | HTTP(S) status and page text, TCP ports, DNS answers, and an LDAP bind to each domain controller, every 30 s to 15 min. TLS certificates on 443, 636 and 3389 (and every HTTPS check) are read daily, with warnings 30, 14 and 7 days before they expire. |
+| **Ports and health** | Alerts for watched switch ports going down, flapping, busy, or with errors and discards. UPS (battery, runtime, load) and printer (toner, paper, jams) readings over SNMP. Configuration backups over SSH, with a diff when the configuration changes. |
+| **IPAM** | Subnet use with an address map, the next free addresses (with a check that nothing answers), IP and MAC history for a year, and IP conflict alerts. |
+| **Syslog and traps** | Devices can send syslog (UDP 514) and SNMP traps (UDP 162) to the server. They're kept 14 days and shown per device, and serious ones become events. |
+| **Packet capture** | Continuous captures on the server's network ports, kept up to 14 days. Look through them in the browser the way Wireshark does: display filters, the packet tree and bytes, Follow TCP/UDP Stream, protocol, conversation and endpoint statistics. Download any stretch (filtered or not) as a `.pcapng` for Wireshark. |
+| **Reports** | Uptime and SLA reports per device, service check and the internet connection, for any of the last 12 months, as CSV or printed to PDF. |
+| **Tools and tags** | Ping, trace route, port test and Wake-on-LAN from a device's page. Tags filter the device list, reports and notifications. |
+| **Notifications and API** | Email and webhooks (Teams, Slack, ntfy), filtered by event type, device type and tag. Prometheus metrics at `/api/metrics` and a read-only JSON API, with tokens. |
 | **Inventory hygiene** | Every device shows which sources found it. There's a "not seen in 14+ days" filter, a one-click cleanup, and an optional `AUTO_REMOVE_DAYS`. |
 
 Hyper-V VMs are recognized by their MAC prefix (00:15:5D) and show as *Virtual machine*. A device
@@ -76,6 +84,11 @@ from the VM's IP:
 - **HTTPS 443** out to `standards-oui.ieee.org`, once a week, for the vendor list. Without it the
   built-in list of common vendors is used. It can be turned off under Settings → Network and DNS.
 
+And into the VM, from devices you point at it:
+
+- **UDP 514** (syslog) and **UDP 162** (SNMP traps). Change or turn off the ports with
+  `sudo network-monitor config syslog-port <n>|off` and `trap-port <n>|off`.
+
 #### MAC addresses on the VM's own subnets
 
 Behind Docker's NAT the container can't see MAC addresses directly. Windows hosts still report
@@ -92,6 +105,30 @@ The portal keeps its port, and Postgres is published on 127.0.0.1 only.
 On Windows servers, ping is blocked by default. The TCP fallback still sees them as up when 445 or
 3389 answers. To get real ping times, enable the *File and Printer Sharing (Echo Request - ICMPv4-In)*
 firewall rule through Group Policy.
+
+### Packet capture
+
+Captures are recorded by a small `capture` service next to the portal (same image, `node capture.mjs`),
+on the host's network with the `NET_RAW` and `NET_ADMIN` capabilities, so it sees the VM's real
+interfaces. The portal only reads the files; it tells the service what to record through
+`control.json` in the shared `captures` volume. The portal's own internal network (Docker's
+bridges, its database traffic) can't be recorded.
+
+**What the VM sees.** On its own, only its own traffic plus broadcasts. To record other devices, mirror
+a switch port (a Dell monitor session, Cisco SPAN) to a spare port, cable that to a spare NIC on the
+Hyper-V host, and pass it to the VM with Hyper-V port mirroring. The Captures page has the steps and
+the PowerShell.
+
+**Storage.** Files are cut every 5 minutes and deleted oldest first when they're older than 14 days,
+when all captures together pass 50 GB, or when the disk drops under 10% free, whichever comes first
+(Settings → Packet capture). As a guide, 1 Mbit/s of average traffic is about 10.8 GB a day with
+whole packets. Keeping only the first 512 bytes of each packet (the default) cuts that to about a
+third, and headers only (128 bytes) to about a tenth. So 14 days of a mirrored internet link
+averaging 1 Mbit/s needs about 50 GB at 512 bytes. A busier link keeps fewer days unless you raise
+the limit and grow the disk. Each capture's page shows its rate and how many days fit.
+
+After updating from a version without captures, run the installer again from your PC
+(`deploy\deploy.ps1`): it adds the capture service to the server's compose file.
 
 ### Accounts to create
 
@@ -138,6 +175,9 @@ An installed HTTPS certificate and its key are in `/opt/network-monitor/state/ap
   `src/components/interactive.tsx` (pointer state + CSS transitions, off for reduced-motion users).
 - Ping runs busybox `ping` as the non-root user through unprivileged ICMP sockets, which Docker
   allows by default. No extra capabilities are needed.
+- **Packet capture:** `server/capture.mjs` runs dumpcap (ring files, 5 minutes each) and applies
+  retention. The portal reads the files with tshark, mergecap and editcap (`src/lib/capture/`), at
+  most two at a time with time limits, and passes display filters as arguments, never through a shell.
 - Health check: `GET /api/oz/health` (includes a database check).
 
 ### Development

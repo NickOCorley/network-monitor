@@ -9,6 +9,7 @@
 import { useLayoutEffect, useRef, useState, useEffect } from "react";
 import { bps, ms } from "@/lib/format";
 import { color, font, radius, s, shadow, space } from "@/ui/theme";
+import { scrollArea } from "./scroll";
 
 /** Validated categorical slots 1–6 (blue, orange, aqua, yellow, magenta, green), each stepped for dark mode. */
 export const SERIES_COLORS = [
@@ -150,13 +151,13 @@ export function TimeChart({
           {ticks.map((v) => (
             <g key={v}>
               <line x1={PAD.l} x2={width - PAD.r} y1={y(v)} y2={y(v)} strokeWidth={1} style={{ stroke: color.border }} />
-              <text x={PAD.l - 8} y={y(v)} dy="0.32em" textAnchor="end" fontSize={11} fontFamily={font.body} style={{ fill: color.muted }}>
+              <text x={PAD.l - 8} y={y(v)} dy="0.32em" textAnchor="end" fontSize={11} style={{ fill: color.muted, fontFamily: font.body }}>
                 {format(v)}
               </text>
             </g>
           ))}
           {xTicks.map((t, i) => (
-            <text key={t} x={x(t)} y={height - 6} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} fontFamily={font.body} style={{ fill: color.muted }}>
+            <text key={t} x={x(t)} y={height - 6} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} style={{ fill: color.muted, fontFamily: font.body }}>
               {mounted ? timeFmt(t, longRange) : null}
             </text>
           ))}
@@ -209,7 +210,7 @@ export function TimeChart({
 
       <details>
         <summary style={{ ...s.small, cursor: "pointer", width: "fit-content" }}>Show as table</summary>
-        <div style={{ maxHeight: 260, overflowY: "auto", marginTop: space.sm }}>
+        <div style={{ maxHeight: 260, overflowY: "auto", ...scrollArea, marginTop: space.sm }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
             <thead>
               <tr>

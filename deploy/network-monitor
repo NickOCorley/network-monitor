@@ -16,7 +16,7 @@
 set -euo pipefail
 umask 027
 
-UPDATER_VERSION=2
+UPDATER_VERSION=3
 NM_DIR="${NM_DIR:-/opt/network-monitor}"
 CONFIG="$NM_DIR/install.json"
 COMPOSE_FILE_PATH="$NM_DIR/compose.yaml"
@@ -34,6 +34,7 @@ SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
 say() { printf '%s\n' "$*"; }
 log() { printf '[updater] %s\n' "$*" >&2; }
 die() { printf 'network-monitor: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'network-monitor: %s\n' "$*" >&2; }
 need_root() { [ "$(id -u)" -eq 0 ] || die "run this with sudo"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -68,6 +69,20 @@ version() { cfg version; }
 
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }
 
+# A compose ports line for syslog or traps ("\n      - host:inside/udp"), or nothing when it's off
+# (0) or something on this server other than Docker already listens there: publishing it anyway
+# would stop the portal from starting.
+udp_publish() {
+  local host_port=$1 inside=$2 what=$3 key=$4
+  [ "$host_port" = 0 ] && return 0
+  valid_port "$host_port" || return 0
+  if command -v ss >/dev/null 2>&1 && ss -Hlunp "sport = :$host_port" 2>/dev/null | grep -qv docker-proxy; then
+    warn "UDP $host_port is already in use on this server, so $what can't be received on it. Pick another: sudo network-monitor config $key <port>"
+    return 0
+  fi
+  printf '\n      - "%s:%s/udp"' "$host_port" "$inside"
+}
+
 # The server's own time zone, passed to the portal (where Settings can choose another).
 host_tz() {
   local tz
@@ -94,12 +109,14 @@ https_on() { [ "$(jq -r '.https | tostring' "$CONFIG" 2>/dev/null)" != false ]; 
 # Writes compose.yaml from install.json. The secrets never appear in it: Docker mounts the files in
 # secrets/ at /run/secrets, so they aren't in the containers' environment either.
 write_compose() {
-  local img ver port lan dbport tz tmp web_net db_ports listen db_host db_url_port https names
+  local img ver port lan dbport tz tmp web_net db_ports listen db_host db_url_port https names syslog_port trap_port
   img=$(image)
   ver=$(version)
   port=$(cfg port 8080)
   lan=$(cfg lan false)
   dbport=$(cfg dbPort 5432)
+  syslog_port=$(cfg syslogPort 514)
+  trap_port=$(cfg trapPort 162)
   tz=$(host_tz)
   https=$(https_on && echo on || echo off)
   names=$(tls_names)
@@ -119,6 +136,9 @@ write_compose() {
     db_host=db
     db_url_port=5432
     web_net=$(printf '    ports:\n      - "%s:8080"' "$port")
+    # Syslog and SNMP traps from devices. (In LAN mode the portal listens on 514 and 162 itself.)
+    web_net+=$(udp_publish "$syslog_port" 514 syslog syslog-port)
+    web_net+=$(udp_publish "$trap_port" 162 "SNMP traps" trap-port)
     db_ports="    # Not published: only the portal talks to it."
   fi
   tmp=$(mktemp "$NM_DIR/.tmp.XXXXXX")
@@ -168,6 +188,8 @@ $web_net
       - session_secret
     volumes:
       - ./state:/app/state
+      # Packet captures, written by the capture service; the portal reads them.
+      - captures:/captures
     depends_on:
       db:
         condition: service_healthy
@@ -185,6 +207,24 @@ $web_net
         max-size: "10m"
         max-file: "3"
 
+  # Packet capture (Captures page): dumpcap on the server's own network, so it sees the server's real
+  # interfaces. It only records: the portal tells it what through the shared "captures" volume.
+  capture:
+    image: $img:$ver
+    command: ["node", "capture.mjs"]
+    network_mode: host
+    cap_add: [NET_RAW, NET_ADMIN]
+    volumes:
+      - captures:/captures
+    depends_on:
+      - web
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 secrets:
   postgres_password:
     file: ./secrets/postgres_password
@@ -193,6 +233,8 @@ secrets:
 
 volumes:
   pgdata:
+  # Packet captures (the Captures page). Settings → Packet capture sets how much is kept.
+  captures:
 YAML
   chmod 0644 "$tmp"
   mv -f -- "$tmp" "$COMPOSE_FILE_PATH"
@@ -440,6 +482,8 @@ cmd_config_show() {
     say "Database port:    $(cfg dbPort 5432) (127.0.0.1 only)"
   else
     say "Network:          docker (the default)"
+    say "Syslog port:      $(cfg syslogPort 514)/udp (0 = off)"
+    say "Trap port:        $(cfg trapPort 162)/udp (0 = off)"
   fi
   say "Image:            $(image)"
   say "Version:          $(version)"
@@ -449,6 +493,8 @@ cmd_config_show() {
   say "Change with: sudo network-monitor config port <number>"
   say "             sudo network-monitor config network lan|docker"
   say "             sudo network-monitor config https on|off"
+  say "             sudo network-monitor config syslog-port <number>|off"
+  say "             sudo network-monitor config trap-port <number>|off"
 }
 
 # Applies a change to install.json, restarts, and goes back to the old settings if the portal
@@ -463,6 +509,11 @@ cmd_config() {
     db-port)
       valid_port "$value" || die "usage: network-monitor config db-port <1-65535>"
       key=dbPort json=$value ;;
+    syslog-port | trap-port)
+      [ "$value" = off ] && value=0
+      [ "$value" = 0 ] || valid_port "$value" || die "usage: network-monitor config $key <1-65535>|off"
+      [ "$key" = syslog-port ] && key=syslogPort || key=trapPort
+      json=$value ;;
     network)
       case "$value" in
         lan | host) json=true ;;
@@ -476,7 +527,7 @@ cmd_config() {
         off | false) json=false ;;
         *) die "usage: network-monitor config https on|off" ;;
       esac ;;
-    *) die "unknown setting '$key' (port, network, https or db-port)" ;;
+    *) die "unknown setting '$key' (port, network, https, db-port, syslog-port or trap-port)" ;;
   esac
   need_root
   lock wait
@@ -558,6 +609,9 @@ Usage: network-monitor <command>
   config https on|off
                     HTTPS on the portal's port (the default), or plain HTTP behind your own
                     reverse proxy
+  config syslog-port <n>|off
+  config trap-port <n>|off
+                    The server's UDP ports for syslog (514) and SNMP traps (162) from devices
   certificate       Show the HTTPS certificate the portal serves (fingerprint, expiry)
   certificate reset Delete it; the portal makes a new self-signed one
   restart           Restart the portal

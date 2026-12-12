@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { configBackups, deviceMetrics, deviceSsh, devices, events, fdbEntries, interfaces, snmpProfiles, subnets, virtualMachines, type Device, type Interface } from "@/db/schema";
+import { configBackups, deviceMetrics, deviceSsh, devices, events, fdbEntries, hiddenMacs, interfaces, snmpProfiles, subnets, virtualMachines, type Device, type Interface } from "@/db/schema";
 import { VirtualMachines, VmStateBadge } from "@/components/virtual-machines";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Empty, Facts, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
@@ -13,6 +13,7 @@ import { RowLink, HoverRow } from "@/components/interactive";
 import { EventList } from "@/components/event-list";
 import { TimeChart } from "@/components/time-chart";
 import { InterfaceTraffic } from "@/components/interface-traffic";
+import { isWatched } from "@/lib/port-watch";
 import { DeviceHealth } from "@/components/device-health";
 import { requireUser } from "@/lib/auth";
 import { duration, kindLabels, ms, timeAgo } from "@/lib/format";
@@ -23,6 +24,20 @@ import { Badge } from "@/ui/components";
 import { color, s, space } from "@/ui/theme";
 import { defaultBackupCommands } from "@/lib/ssh";
 import { sshPanelTitle, sshUsesFor } from "@/lib/ssh-uses";
+import { AddDeviceService, ScanCertificates } from "../../services/service-forms";
+import { loadServiceRows, ServiceTable } from "../../services/service-table";
+import { CertificateTable, loadCertificates } from "../../services/certificate-table";
+import { HistoryTable } from "@/components/address-history";
+import { Notice } from "@/ui/notice";
+import { DeviceTools } from "./tools";
+import { HideDevice, MonitorOverride, UnhideMac } from "@/components/monitoring-buttons";
+import { config } from "@/lib/config";
+import { TagEditor } from "../tag-forms";
+import { TagList } from "@/components/tag-list";
+import { allTags } from "@/lib/device-filters";
+import { LogTable } from "@/components/log-table";
+import { loadLogs } from "@/lib/logs";
+import { deviceAddressHistory, sourceNames } from "@/lib/ipam";
 import { Button } from "@/components/interactive";
 import { BackupNow, DeleteDevice, EditDevice, ForgetHostKey, ForgetSshLogin, HypervNow, SeparateAddress, SshSettingsForm } from "./device-detail-forms";
 
@@ -57,6 +72,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
   if (!d) notFound();
   // Another address of a merged device: show the device.
   if (d.mergedIntoId) redirect(`/devices/${d.mergedIntoId}`);
+  const hiddenEntry = d.hidden === "mac" && d.mac ? (await db().select().from(hiddenMacs).where(eq(hiddenMacs.mac, d.mac)).limit(1))[0] : undefined;
 
   const [subnet, uplink, profile, profiles, ifs, attached, log, ssh, backups] = await Promise.all([
     d.subnetId ? db().select().from(subnets).where(eq(subnets.id, d.subnetId)).limit(1).then((r) => r[0]) : undefined,
@@ -144,6 +160,13 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
   };
 
   const name = displayName(d);
+  const services = await loadServiceRows(d.id);
+  const servicesOn = services.filter((r) => r.c.enabled);
+  const servicesDown = servicesOn.filter((r) => r.c.status === "down").length;
+  const certs = await loadCertificates(d.id);
+  const addr = await deviceAddressHistory(d);
+  const logs = await loadLogs({ device: d.id }, 10);
+  const addrNames = await sourceNames([...addr.macsOnIp, ...addr.ipsOfMac].flatMap((r) => r.sources));
   const rangeLink = (k: keyof typeof RANGES) => `/devices/${id}?range=${k}${sp.if ? `&if=${sp.if}` : ""}${sp.ifs === "all" ? "&ifs=all" : ""}`;
   const spare = ifs.filter(isSpare).length;
   // A hidden interface picked by URL stays listed, so the list always shows what the chart is for.
@@ -158,7 +181,7 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
         title={
           <span style={{ ...s.row(space.sm) }}>
             <KindTile kind={d.kind} size={44} tone={d.monitored && d.status === "down" ? "bad" : undefined} />
-            {name} <StatusPill status={d.status} paused={!d.monitored} />
+            {name} <StatusPill status={d.status} paused={!d.monitored} hidden={Boolean(d.hidden)} />
           </span>
         }
         intro={
@@ -166,10 +189,39 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
             <span style={mono}>{d.ip}</span> · {kindLabels[d.kind]}
             {d.status === "down" && d.statusChangedAt ? ` · down since ${timeAgo(d.statusChangedAt, now)}` : ""}
             {d.status === "up" ? ` · ${ms(d.latencyMs)}` : ""}
+            {d.tags.length ? (
+              <span style={{ marginLeft: 8, verticalAlign: "middle" }}>
+                <TagList tags={d.tags} />
+              </span>
+            ) : null}
           </>
         }
-        actions={<DeleteDevice id={id} name={name} />}
+        actions={
+          <>
+            {d.hidden === "mac" && d.mac ? <UnhideMac mac={d.mac} /> : d.mac ? <HideDevice id={id} name={name} mac={d.mac} /> : null}
+            <DeleteDevice id={id} name={name} />
+          </>
+        }
       />
+
+      {d.hidden === "mac" ? (
+        <Notice tone="info" title="Hidden by MAC address" action={d.mac ? <UnhideMac mac={d.mac} compact /> : null}>
+          {hiddenEntry ? `${hiddenEntry.hiddenBy || "Someone"} hid ${d.mac} ${timeAgo(hiddenEntry.hiddenAt, now)}. ` : ""}
+          It isn&apos;t monitored and is left out of the device list, map and dashboard, at this address or any other it turns up at.
+        </Notice>
+      ) : d.hidden === "kind" ? (
+        <Notice tone="info" title={`${kindLabels[d.kind]} devices aren't monitored`} action={<MonitorOverride id={id} value={true} label="Monitor anyway" compact />}>
+          So this one is hidden and not checked (
+          <Link href="/settings/devices" style={{ color: color.link }}>
+            Settings → Monitored devices
+          </Link>
+          ). It&apos;s still identified, so if it turns out to be a type that is monitored, it&apos;s picked up by itself.
+        </Notice>
+      ) : d.monitorOverride === true && config.skipKinds.includes(d.kind) ? (
+        <Notice tone="info" title="Monitored anyway" action={<MonitorOverride id={id} value={null} label="Follow the type rule" compact variant="ghost" />}>
+          {kindLabels[d.kind]} devices aren&apos;t monitored, but this one is set to always be monitored.
+        </Notice>
+      ) : null}
 
       <div style={{ ...s.grid(400, space.lg), alignItems: "start" }}>
         <Panel title="Details">
@@ -237,13 +289,27 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
           />
         </Panel>
 
-        <Panel title="Settings">
-          <EditDevice
-            device={{ id: d.id, name: d.name ?? "", kind: d.kindLocked ? d.kind : "auto", monitored: d.monitored, notes: d.notes, snmpProfileId: d.snmpProfileId ? String(d.snmpProfileId) : "auto" }}
-            profiles={profiles.map((p) => ({ value: String(p.id), label: p.name }))}
-            placeholderName={d.hostname?.split(".")[0] || d.sysName || d.ip}
-          />
-        </Panel>
+        <div style={s.stack(space.lg)}>
+          <Panel title="Settings">
+            <EditDevice
+              device={{
+                id: d.id,
+                name: d.name ?? "",
+                kind: d.kindLocked ? d.kind : "auto",
+                monitor: d.monitorOverride === null ? "auto" : d.monitorOverride ? "always" : "never",
+                kindMonitored: !config.skipKinds.includes(d.kind),
+                kindLabel: kindLabels[d.kind] ?? d.kind,
+                notes: d.notes,
+                snmpProfileId: d.snmpProfileId ? String(d.snmpProfileId) : "auto",
+              }}
+              profiles={profiles.map((p) => ({ value: String(p.id), label: p.name }))}
+              placeholderName={d.hostname?.split(".")[0] || d.sysName || d.ip}
+            />
+          </Panel>
+          <Panel id="tags" title="Tags">
+            <TagEditor id={d.id} tags={d.tags} suggestions={(await allTags()).map((t) => t.tag)} />
+          </Panel>
+        </div>
       </div>
 
       {portView ? (
@@ -292,6 +358,53 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
           unit="ms"
         />
       </Panel>
+
+      <Panel id="tools" title="Tools">
+        <DeviceTools id={d.id} hasMac={Boolean(d.mac)} suggestedPort={d.kind === "server" || d.kind === "workstation" || d.kind === "hypervisor" || d.kind === "vm" ? 3389 : d.kind === "printer" ? 9100 : d.kind === "storage" ? 445 : 443} />
+      </Panel>
+
+      <Panel
+        id="services"
+        title={`Services${services.length ? ` (${servicesDown ? `${servicesDown} down` : `${servicesOn.length} checked`})` : ""}`}
+        actions={<AddDeviceService device={{ id: d.id, ip: d.ip, name }} />}
+        pad={false}
+      >
+        {services.length ? (
+          <ServiceTable rows={services} showDevice={false} />
+        ) : (
+          <Empty title="No service checks">Check that a web page loads, a port accepts connections, DNS answers or a domain controller accepts a bind, not just that the device answers ping.</Empty>
+        )}
+      </Panel>
+
+      {addr.macsOnIp.length || addr.ipsOfMac.length || addr.conflict ? (
+        <Panel id="addresses" title="Address history" pad={false}>
+          {addr.conflict ? (
+            <div style={{ padding: "12px 18px 0" }}>
+              <Notice tone="bad">
+                IP address conflict since {timeAgo(addr.conflict.detectedAt, now)}: {addr.conflict.macs.join(" and ")} both answer for {d.ip}.
+              </Notice>
+            </div>
+          ) : null}
+          {addr.macsOnIp.length ? (
+            <>
+              <h3 style={{ ...s.eyebrow, color: color.muted, fontSize: "0.72rem", margin: 0, padding: "14px 18px 8px" }}>Machines that have had {d.ip}</h3>
+              <HistoryTable rows={addr.macsOnIp} show="mac" names={addrNames} current={now - addr.macsOnIp[0]!.lastSeenAt.getTime() < 86_400_000 ? addr.macsOnIp[0]!.mac : null} />
+            </>
+          ) : null}
+          {addr.ipsOfMac.length ? (
+            <>
+              <h3 style={{ ...s.eyebrow, color: color.muted, fontSize: "0.72rem", margin: 0, padding: "14px 18px 8px" }}>Other addresses {d.mac} has had</h3>
+              <HistoryTable rows={addr.ipsOfMac} show="ip" names={addrNames} />
+            </>
+          ) : null}
+        </Panel>
+      ) : null}
+
+      {certs.length ? (
+        <Panel id="certificates" title={`Certificates (${certs.length})`} actions={<ScanCertificates deviceId={d.id} />} pad={false}>
+          <CertificateTable rows={certs} showDevice={false} />
+        </Panel>
+      ) : null}
 
       <Panel
         id="ssh"
@@ -438,6 +551,9 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               inBps: i.inBps,
               outBps: i.outBps,
               errors: (i.inErrors ?? 0) + (i.outErrors ?? 0),
+              watch: i.watch,
+              watched: isWatched(i),
+              duplex: i.duplex,
             }))}
             chosenId={chosenIf?.id ?? null}
             hrefFor={Object.fromEntries(listedIfs.map((i) => [i.id, `/devices/${id}?range=${rangeKey}&if=${i.id}${sp.ifs === "all" ? "&ifs=all" : ""}`]))}
@@ -486,6 +602,21 @@ export default async function DevicePage({ params, searchParams }: { params: Pro
               ))}
             </tbody>
           </TableWrap>
+        </Panel>
+      ) : null}
+
+      {logs.length ? (
+        <Panel
+          id="logs"
+          title="Logs"
+          actions={
+            <Link href={`/logs?device=${d.id}`} style={{ color: color.link, fontWeight: 650, fontSize: "0.9rem" }}>
+              All from this device
+            </Link>
+          }
+          pad={false}
+        >
+          <LogTable rows={logs} showFrom={false} />
         </Panel>
       ) : null}
 

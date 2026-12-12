@@ -30,9 +30,9 @@ export async function latestEventId(): Promise<number> {
 async function runChannel(ch: NotificationChannel, now: number): Promise<"sent" | "waiting" | "failed" | "idle"> {
   if (ch.failures > 0 && ch.lastAttemptAt && now - ch.lastAttemptAt.getTime() < backoffMs(ch.failures)) return "waiting";
 
-  // The device's type, as it is now, feeds the channel's device type filter.
-  const pending: (NotifyEvent & { kind: DeviceKind | null })[] = await db()
-    .select({ id: events.id, at: events.at, deviceId: events.deviceId, label: events.label, type: events.type, severity: events.severity, message: events.message, kind: devices.kind })
+  // The device's type and tags, as they are now, feed the channel's device filters.
+  const pending: (NotifyEvent & { kind: DeviceKind | null; tags: string[] | null })[] = await db()
+    .select({ id: events.id, at: events.at, deviceId: events.deviceId, label: events.label, type: events.type, severity: events.severity, message: events.message, detail: events.detail, href: events.href, kind: devices.kind, tags: devices.tags })
     .from(events)
     .leftJoin(devices, eq(devices.id, events.deviceId))
     .where(and(gt(events.id, ch.lastEventId), lte(events.at, sql`now() - ${sql.raw(`interval '${SETTLE_SEC} seconds'`)}`)))

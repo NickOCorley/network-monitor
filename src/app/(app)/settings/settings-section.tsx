@@ -79,7 +79,7 @@ export function SettingsSectionForm({ section, fields, testLabel }: { section: S
                 name={key}
                 defaultValue={val(f)}
                 placeholder={placeholder ?? f.field.default}
-                inputMode={type === "number" ? "numeric" : undefined}
+                inputMode={type === "number" ? (f.field.decimals ? "decimal" : "numeric") : undefined}
                 autoComplete="off"
                 spellCheck={false}
                 invalid={!!err[key]}

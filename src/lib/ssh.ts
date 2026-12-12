@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import { Client, type ClientChannel } from "ssh2";
-import { diffLines } from "diff";
+import { diffLines, structuredPatch } from "diff";
 import { db } from "@/db";
 import { configBackups, deviceSsh, devices, type Device, type DeviceSsh } from "@/db/schema";
 import { decrypt } from "@/lib/settings-store";
@@ -339,6 +339,39 @@ export function lineChanges(before: string, after: string): { added: number; rem
   return { added, removed };
 }
 
+/**
+ * Words after which a configuration line holds a secret: passwords, enable secrets, SNMP
+ * communities, keys and pre-shared keys. Everything after the word is masked before the line goes
+ * into an event (and from there into email or a chat channel). Masking too much is the safe way round.
+ */
+const SECRET_WORD = /\b(password|passwd|secret|community|key-string|pre-shared-key|psk|passphrase|auth-key|authentication-key|private-key|key|md5|sha\d*)\b/i;
+
+export function maskSecrets(line: string): string {
+  const m = SECRET_WORD.exec(line);
+  return m ? `${line.slice(0, m.index + m[0].length)} ••••••` : line;
+}
+
+/**
+ * The lines that changed between two versions, as "+ line" / "- line" under "@@ near line N"
+ * headings, secrets masked, clock and uptime lines left out. At most `max` changed lines.
+ */
+export function changedLines(before: string, after: string, max = 40): string {
+  const out: string[] = [];
+  let shown = 0;
+  let total = 0;
+  for (const h of structuredPatch("before", "after", before, after, "", "", { context: 0 }).hunks) {
+    const lines = h.lines.filter((l) => (l[0] === "+" || l[0] === "-") && l.slice(1).trim() && !volatile(l.slice(1)));
+    if (!lines.length) continue;
+    total += lines.length;
+    if (shown >= max) continue;
+    out.push(`@@ near line ${h.newStart}`);
+    for (const l of lines.slice(0, max - shown)) out.push(`${l[0]} ${maskSecrets(l.slice(1).trim())}`);
+    shown += Math.min(lines.length, max - shown);
+  }
+  if (total > shown) out.push(`… ${total - shown} more changed line${total - shown === 1 ? "" : "s"}`);
+  return out.join("\n");
+}
+
 /** Backs up one device. Saves a new version only when the configuration changed. */
 export async function backupDevice(deviceId: number): Promise<{ ok: boolean; message: string; changed: boolean }> {
   const loaded = await loadSsh(deviceId);
@@ -367,12 +400,19 @@ export async function backupDevice(deviceId: number): Promise<{ ok: boolean; mes
   const prev = (await db().select().from(configBackups).where(eq(configBackups.deviceId, deviceId)).orderBy(desc(configBackups.at)).limit(1))[0];
   if (prev?.hash === hash) return finish(true, `No change since ${prev.at.toLocaleString("en-US")}.`);
   const { added, removed } = prev ? lineChanges(prev.content, result.content) : { added: result.content.split("\n").length - 1, removed: 0 };
-  await db().insert(configBackups).values({ deviceId, content: result.content, hash, bytes: Buffer.byteLength(result.content), added, removed });
+  const [saved] = await db()
+    .insert(configBackups)
+    .values({ deviceId, content: result.content, hash, bytes: Buffer.byteLength(result.content), added, removed })
+    .returning({ id: configBackups.id });
+  // A change to a running configuration is worth a warning: someone (or something) changed the device.
   await logEvent({
     deviceId,
     label: name,
     type: "changed",
+    severity: prev ? "warn" : "info",
     message: prev ? `Configuration changed: ${added} line${added === 1 ? "" : "s"} added, ${removed} removed` : `First configuration backup saved (${added} lines)`,
+    detail: prev ? changedLines(prev.content, result.content) || null : null,
+    href: saved ? `/devices/${deviceId}/configs/${saved.id}` : null,
   });
   return finish(true, prev ? `Saved a new version (+${added} −${removed}).` : `Saved the first version (${added} lines).`, true);
 }

@@ -4,7 +4,7 @@
  * pending migrations on boot.
  */
 import { sql } from "drizzle-orm";
-import { bigint, boolean, doublePrecision, index, integer, pgTable, real, serial, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, doublePrecision, index, integer, pgTable, real, serial, smallint, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
 
 import type { DeviceKind } from "../lib/kinds";
 
@@ -14,6 +14,8 @@ const tz = { withTimezone: true } as const;
 
 export type DeviceStatus = "up" | "down" | "unknown";
 export type DeviceSource = "scan" | "manual" | "ad" | "unifi" | "snmp" | "hyperv";
+/** Why a device is hidden: "mac" = a person hid its MAC address, "kind" = its type isn't monitored. */
+export type DeviceHiddenReason = "mac" | "kind";
 
 /** Networks to sweep for new devices. */
 export const subnets = pgTable("subnets", {
@@ -64,11 +66,22 @@ export const devices = pgTable(
     model: text(),
     firmware: text(),
     notes: text().notNull().default(""),
+    /** Labels a person gives ("Building A", "Critical"): filters, bulk changes and notifications use them. */
+    tags: text().array().notNull().default(sql`'{}'::text[]`),
     sources: text().array().$type<DeviceSource[]>().notNull().default(sql`'{}'::text[]`),
     subnetId: integer().references(() => subnets.id, { onDelete: "set null" }),
 
     // Reachability (ping)
+    /**
+     * Whether it is checked (ping, SNMP polling, alerts). Worked out by src/lib/monitoring.ts from
+     * `hidden`, `monitorOverride` and the device types picked in Settings → Monitored devices, so
+     * don't set it directly.
+     */
     monitored: boolean().notNull().default(true),
+    /** A person's choice for this device: true = always monitor, false = never, null = follow the device-type rule. */
+    monitorOverride: boolean(),
+    /** Left out of lists and not monitored (see DeviceHiddenReason). Worked out with `monitored`; discovery still runs on it. */
+    hidden: text().$type<DeviceHiddenReason>(),
     status: text().$type<DeviceStatus>().notNull().default("unknown"),
     failCount: integer().notNull().default(0),
     latencyMs: real(),
@@ -113,8 +126,21 @@ export const devices = pgTable(
     /** A person separated this address: automatic merging leaves it alone. */
     noMerge: boolean().notNull().default(false),
   },
-  (t) => [index().on(t.mac), index().on(t.status), index().on(t.subnetId), index().on(t.mergedIntoId)],
+  (t) => [index().on(t.mac), index().on(t.status), index().on(t.subnetId), index().on(t.mergedIntoId), index().using("gin", t.tags)],
 );
+
+/**
+ * MAC addresses a person hid: whatever IP they turn up at, the device is left out of lists and not
+ * monitored. Kept apart from devices so a hidden device stays hidden after a DHCP change, or after
+ * its row is deleted and a scan finds it again.
+ */
+export const hiddenMacs = pgTable("hidden_macs", {
+  mac: text().primaryKey(),
+  /** The device's name when it was hidden, for the list in Settings. */
+  label: text().notNull().default(""),
+  hiddenBy: text().notNull().default(""),
+  hiddenAt: timestamp(tz).notNull().defaultNow(),
+});
 
 /** One row per ping. Pruned after RETENTION_DAYS. `latencyMs` null = no reply. */
 export const pingSamples = pgTable(
@@ -150,9 +176,27 @@ export const interfaces = pgTable(
     outOctets: bigint({ mode: "number" }),
     inErrors: bigint({ mode: "number" }),
     outErrors: bigint({ mode: "number" }),
+    inDiscards: bigint({ mode: "number" }),
+    outDiscards: bigint({ mode: "number" }),
+    inPkts: bigint({ mode: "number" }),
+    outPkts: bigint({ mode: "number" }),
+    /** ifLastChange: sysUpTime ticks at the last link change. */
+    lastChange: bigint({ mode: "number" }),
+    duplex: text().$type<"half" | "full">(),
     inBps: real(),
     outBps: real(),
     polledAt: timestamp(tz),
+    /** Alerts for this port: true/false when a person chose, null = automatic (it has a description, or it's a LAG). */
+    watch: boolean(),
+    /** Alert state, kept between polls (src/poller/interface-alerts.ts). */
+    operChangedAt: timestamp(tz),
+    /** Link changes in the last hour, for flap detection. */
+    changeTimes: timestamp(tz).array().notNull().default(sql`'{}'::timestamptz[]`),
+    flapping: boolean().notNull().default(false),
+    utilHighSince: timestamp(tz),
+    utilAlerted: boolean().notNull().default(false),
+    errorsAlerted: boolean().notNull().default(false),
+    discardsAlerted: boolean().notNull().default(false),
   },
   (t) => [uniqueIndex().on(t.deviceId, t.ifIndex)],
 );
@@ -170,8 +214,8 @@ export const interfaceSamples = pgTable(
   (t) => [index().on(t.interfaceId, t.at), index().on(t.at)],
 );
 
-export type MetricGroup = "cpu" | "memory" | "swap" | "filesystem" | "disk" | "raid" | "volume" | "fan" | "temperature";
-export type MetricUnit = "%" | "C" | "rpm";
+export type MetricGroup = "cpu" | "memory" | "swap" | "filesystem" | "disk" | "raid" | "volume" | "fan" | "temperature" | "ups" | "supply" | "printer";
+export type MetricUnit = "%" | "C" | "rpm" | "min";
 export type MetricStatus = "ok" | "warn" | "bad" | "unknown";
 
 /**
@@ -240,9 +284,13 @@ export const events = pgTable(
     deviceId: integer().references(() => devices.id, { onDelete: "set null" }),
     /** Device name at the time, so the log still reads well after a device is deleted. */
     label: text().notNull().default(""),
-    type: text().$type<"down" | "up" | "new" | "changed" | "job" | "access" | "health">().notNull(),
+    type: text().$type<"down" | "up" | "new" | "changed" | "job" | "access" | "health" | "interface" | "service" | "certificate" | "address" | "log">().notNull(),
     severity: text().$type<"info" | "ok" | "warn" | "bad">().notNull().default("info"),
     message: text().notNull(),
+    /** More lines when one isn't enough: the changed lines of a configuration, a syslog message. Shown folded. */
+    detail: text(),
+    /** A portal path that shows more ("/devices/4/configs/12"). Notifications link here instead of the device. */
+    href: text(),
   },
   (t) => [index().on(t.at), index().on(t.deviceId, t.at)],
 );
@@ -477,6 +525,9 @@ export const notificationChannels = pgTable("notification_channels", {
    */
   kindMode: text().$type<"all" | "only" | "except">().notNull().default("all"),
   deviceKinds: text().array().$type<DeviceKind[]>().notNull().default(sql`'{}'::text[]`),
+  /** Same idea for tags: all devices, only ones with any of `tags`, or all except those. */
+  tagMode: text().$type<"all" | "only" | "except">().notNull().default("all"),
+  tags: text().array().notNull().default(sql`'{}'::text[]`),
   /** Wait this long after the first event so a burst (a switch going down) goes out as one message. */
   groupSec: integer().notNull().default(60),
   enabled: boolean().notNull().default(true),
@@ -492,10 +543,144 @@ export const notificationChannels = pgTable("notification_channels", {
 
 export type NotificationChannel = typeof notificationChannels.$inferSelect;
 
+export type ServiceKind = "http" | "tcp" | "dns" | "ldap";
+export type ServiceStatus = "up" | "down" | "unknown";
+
+/**
+ * Service checks: is the thing on the device working, not just the device answering ping. A web
+ * page that returns the right status (and text), a TCP port that accepts connections, a DNS server
+ * that answers, a domain controller that accepts the directory account's bind. A check goes down
+ * after two failures in a row and comes back up on the first success; both are logged as events.
+ */
+export const serviceChecks = pgTable(
+  "service_checks",
+  {
+    id: serial().primaryKey(),
+    /** The device it runs on, for its address, its page and notification filters. Optional for outside services. */
+    deviceId: integer().references(() => devices.id, { onDelete: "cascade" }),
+    name: text().notNull(),
+    kind: text().$type<ServiceKind>().notNull(),
+    /** http: the URL. tcp, dns and ldap: host name or IP; empty means the device's address. */
+    target: text().notNull().default(""),
+    /** tcp: the port. ldap: 389 (ldap://) or 636 (LDAPS). */
+    port: integer(),
+    /** dns: the name to look up. */
+    query: text().notNull().default(""),
+    /** http: text the page must contain. dns: an address the name must resolve to. Empty: anything. */
+    expect: text().notNull().default(""),
+    /** http: status codes that count as working, as ranges ("200-299, 401"). */
+    statuses: text().notNull().default("200-399"),
+    /** https and ldaps: fail when the certificate isn't trusted. Off by default: internal sites are often self-signed. */
+    verifyTls: boolean().notNull().default(false),
+    intervalSec: integer().notNull().default(60),
+    enabled: boolean().notNull().default(true),
+    status: text().$type<ServiceStatus>().notNull().default("unknown"),
+    /** Failures in a row; down at two. */
+    failures: integer().notNull().default(0),
+    statusChangedAt: timestamp(tz),
+    lastCheckedAt: timestamp(tz),
+    lastLatencyMs: real(),
+    lastError: text(),
+    /** What the last check saw: "HTTP 200", "10.0.0.5", "DC01.corp.example.com". */
+    lastDetail: text(),
+    createdAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [index().on(t.deviceId)],
+);
+
+export const serviceSamples = pgTable(
+  "service_samples",
+  {
+    checkId: integer()
+      .notNull()
+      .references(() => serviceChecks.id, { onDelete: "cascade" }),
+    at: timestamp(tz).notNull().defaultNow(),
+    ok: boolean().notNull(),
+    latencyMs: real(),
+  },
+  (t) => [index().on(t.checkId, t.at), index().on(t.at)],
+);
+
+export type ServiceCheck = typeof serviceChecks.$inferSelect;
+
+/**
+ * TLS certificates found by the daily scan: the configured ports (443, 636, 3389) on every device that
+ * is up, and the site behind each HTTPS service check. Warnings are logged at 30, 14 and 7 days left
+ * and when one expires; self-signed certificates are listed but never warned about.
+ */
+export const certificates = pgTable(
+  "certificates",
+  {
+    id: serial().primaryKey(),
+    deviceId: integer().references(() => devices.id, { onDelete: "cascade" }),
+    /** What was connected to: a device's IP, or an HTTPS service check's host name. */
+    host: text().notNull(),
+    port: integer().notNull(),
+    /** Common name, or the first alternative name when there is none. */
+    subject: text().notNull().default(""),
+    /** Subject alternative names: DNS names and IP addresses. */
+    names: text().array().notNull().default(sql`'{}'::text[]`),
+    issuer: text().notNull().default(""),
+    selfSigned: boolean().notNull().default(false),
+    /** Host-name targets only: whether the certificate covers that name. */
+    nameOk: boolean(),
+    validFrom: timestamp(tz),
+    validTo: timestamp(tz).notNull(),
+    fingerprint: text().notNull(),
+    /** The last warning logged (30, 14 or 7 days left; 0 once expired), so each is logged once. */
+    warnedDays: integer(),
+    firstSeenAt: timestamp(tz).notNull().defaultNow(),
+    lastSeenAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex().on(t.host, t.port), index().on(t.deviceId), index().on(t.validTo)],
+);
+
+export type Certificate = typeof certificates.$inferSelect;
+
+/**
+ * Which MAC answered for which IP, according to which source: a router's or firewall's ARP table
+ * ("arp:<device id>"), the monitor's own ARP table ("local"), UniFi ("unifi") or NetBIOS ("netbios").
+ * One row per pairing per source, so it is small; it answers "who had 10.0.0.50 last week" and
+ * "where has this laptop been". Kept a year.
+ */
+export const addressHistory = pgTable(
+  "address_history",
+  {
+    ip: text().notNull(),
+    mac: text().notNull(),
+    source: text().notNull(),
+    firstSeenAt: timestamp(tz).notNull().defaultNow(),
+    lastSeenAt: timestamp(tz).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex().on(t.ip, t.mac, t.source), index().on(t.mac), index().on(t.lastSeenAt)],
+);
+
+/**
+ * IP address conflicts: one source saw the address answer from one MAC, then another, then the first
+ * again within an hour. Open while resolvedAt is null; resolved after an hour with one MAC only.
+ */
+export const ipConflicts = pgTable(
+  "ip_conflicts",
+  {
+    id: serial().primaryKey(),
+    ip: text().notNull(),
+    macs: text().array().notNull(),
+    source: text().notNull(),
+    detectedAt: timestamp(tz).notNull().defaultNow(),
+    lastSeenAt: timestamp(tz).notNull().defaultNow(),
+    resolvedAt: timestamp(tz),
+  },
+  (t) => [index().on(t.ip), index().on(t.resolvedAt)],
+);
+
+export type AddressSighting = typeof addressHistory.$inferSelect;
+export type IpConflict = typeof ipConflicts.$inferSelect;
+
 export type InternetTarget = typeof internetTargets.$inferSelect;
 export type InternetOutage = typeof internetOutages.$inferSelect;
 
 export type Device = typeof devices.$inferSelect;
+export type HiddenMac = typeof hiddenMacs.$inferSelect;
 export type DeviceSsh = typeof deviceSsh.$inferSelect;
 export type ConfigBackup = typeof configBackups.$inferSelect;
 export type Subnet = typeof subnets.$inferSelect;
@@ -505,3 +690,78 @@ export type Event = typeof events.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
 export type DeviceMetric = typeof deviceMetrics.$inferSelect;
 export type VirtualMachine = typeof virtualMachines.$inferSelect;
+
+/**
+ * When a device or a service check was down, for uptime reports: one row per outage, open while
+ * endedAt is null. Kept for 400 days, long after the samples are pruned. Exactly one of deviceId and
+ * checkId is set. Written by reconciling with the current status after each round of checks.
+ */
+export const outages = pgTable(
+  "outages",
+  {
+    id: serial().primaryKey(),
+    deviceId: integer().references(() => devices.id, { onDelete: "cascade" }),
+    checkId: integer().references(() => serviceChecks.id, { onDelete: "cascade" }),
+    startedAt: timestamp(tz).notNull(),
+    endedAt: timestamp(tz),
+  },
+  (t) => [index().on(t.deviceId, t.startedAt), index().on(t.checkId, t.startedAt), index().on(t.startedAt)],
+);
+
+/**
+ * Syslog messages and SNMP traps sent to the monitor. `severity` is the syslog level (0 emergency …
+ * 7 debug); traps get one from what they mean (a restart is 2, critical). The device is matched by
+ * the sender's address; null when it isn't a known device. Kept LOG_KEEP_DAYS.
+ */
+export const logMessages = pgTable(
+  "log_messages",
+  {
+    id: bigserial({ mode: "number" }).primaryKey(),
+    at: timestamp(tz).notNull().defaultNow(),
+    deviceId: integer().references(() => devices.id, { onDelete: "set null" }),
+    source: text().notNull(),
+    kind: text().$type<"syslog" | "trap">().notNull(),
+    severity: smallint().notNull(),
+    facility: smallint(),
+    /** The host name in the message, when it has one. */
+    host: text(),
+    /** Syslog: the program or tag ("sshd", "%LINK-3-UPDOWN"). Traps: the trap's name or OID. */
+    app: text(),
+    message: text().notNull(),
+  },
+  (t) => [index().on(t.at), index().on(t.deviceId, t.at), index().on(t.source, t.at)],
+);
+
+/**
+ * Read-only API tokens, for Prometheus (/api/metrics) and scripts (/api/v1/…). Only a SHA-256 hash of
+ * the token is stored; the token itself is shown once, when it's made.
+ */
+export const apiTokens = pgTable("api_tokens", {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+  tokenHash: text().notNull().unique(),
+  /** The first characters, so a person can tell tokens apart. */
+  prefix: text().notNull(),
+  createdBy: text().notNull().default(""),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+  lastUsedAt: timestamp(tz),
+  lastUsedFrom: text(),
+});
+
+/**
+ * Packet captures. The capture container records each enabled one with dumpcap; the files live in
+ * the "captures" volume (c<id>/), not here. Deleting a row deletes its files.
+ */
+export const captures = pgTable("captures", {
+  id: serial().primaryKey(),
+  name: text().notNull(),
+  /** A network interface on the server ("eth0"), or "any". */
+  iface: text().notNull(),
+  /** Capture filter (BPF, as in tcpdump): only matching packets are recorded. Empty = all. */
+  filter: text().notNull().default(""),
+  /** Bytes kept of each packet; 0 = whole packets. */
+  snaplen: integer().notNull().default(512),
+  enabled: boolean().notNull().default(true),
+  createdBy: text().notNull().default(""),
+  createdAt: timestamp(tz).notNull().defaultNow(),
+});

@@ -8,6 +8,7 @@ import { EventList } from "@/components/event-list";
 import { HoverLink } from "@/components/interactive";
 import { requireUser } from "@/lib/auth";
 import { color, mix, radius, s, space } from "@/ui/theme";
+import { scrollArea } from "@/components/scroll";
 
 export const metadata: Metadata = { title: "Events" };
 
@@ -17,6 +18,11 @@ const TYPES = [
   { value: "new", label: "New devices" },
   { value: "changed", label: "Changes" },
   { value: "health", label: "Health" },
+  { value: "interface", label: "Interfaces" },
+  { value: "service", label: "Service checks" },
+  { value: "certificate", label: "Certificates" },
+  { value: "address", label: "IP conflicts" },
+  { value: "log", label: "Syslog and traps" },
   { value: "access", label: "Access" },
   { value: "job", label: "Background jobs" },
 ] as const;
@@ -46,7 +52,7 @@ export default async function EventsPage({ searchParams }: { searchParams: Promi
     <Page>
       <AutoRefresh seconds={30} />
       <PageHead title="Events" intro="Outages, recoveries, new devices and changes, newest first." />
-      <nav aria-label="Filter events" style={{ position: "relative", overflowX: "auto", margin: "0 -4px", padding: 4 }}>
+      <nav aria-label="Filter events" style={{ position: "relative", overflowX: "auto", ...scrollArea, margin: "0 -4px", padding: 4 }}>
         <div style={{ ...s.row(space.xs), flexWrap: "nowrap" }}>
           {chips.map((c) => {
             const on = (type ?? "") === c.value;

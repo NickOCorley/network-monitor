@@ -1,13 +1,19 @@
 /** Choices for notification channels. Pure data: imported by the portal's client forms too. */
 import type { ChannelFormat, DeviceKind, EventSeverity, EventType } from "@/db/schema";
 import { kindLabels } from "./format";
+import { hasTag } from "./tags";
 
 /** The event types a channel can pick, in the order the portal lists them. */
 export const CHANNEL_TYPES: { value: EventType; label: string; hint: string }[] = [
   { value: "down", label: "Went down", hint: "A device or the internet connection stopped responding." },
   { value: "up", label: "Back up", hint: "It's responding again, with how long it was out." },
   { value: "health", label: "Health", hint: "Disks, RAID, volumes, fans and temperature changing state." },
-  { value: "changed", label: "Changes", hint: "Restarts, MAC and IP changes, failed backups, public IP changes." },
+  { value: "interface", label: "Interfaces", hint: "Watched ports going down, flapping, slowing down, busy, or with errors." },
+  { value: "service", label: "Service checks", hint: "A web page, port, DNS server or domain controller stopping or starting to work." },
+  { value: "address", label: "IP conflicts", hint: "Two devices answering for the same IP address, and when that's resolved." },
+  { value: "certificate", label: "Certificates", hint: "TLS certificates 30, 14 and 7 days before they expire, when they expire, and when they're renewed." },
+  { value: "log", label: "Syslog and traps", hint: "Messages devices send at or above the level set in Settings → Syslog and traps, and restart traps." },
+  { value: "changed", label: "Changes", hint: "Configuration changes, restarts, MAC and IP changes, failed backups, public IP changes." },
   { value: "job", label: "Background jobs", hint: "A sync or poll starting to fail, and working again." },
   { value: "new", label: "New devices", hint: "Something new answered on a subnet. Busy while subnets are first scanned." },
   { value: "access", label: "Access", hint: "Sign-in account changes and SSH sessions opened from the portal." },
@@ -45,17 +51,25 @@ export const KIND_MODE_OPTIONS: { value: KindMode; label: string }[] = [
   { value: "only", label: "Only these types" },
 ];
 
-type ChannelFilter = { types: EventType[]; minSeverity: "info" | "warn" | "bad"; kindMode: KindMode; deviceKinds: DeviceKind[] };
+export const TAG_MODE_OPTIONS: { value: KindMode; label: string }[] = [
+  { value: "all", label: "Any tags" },
+  { value: "only", label: "Only devices with these tags" },
+  { value: "except", label: "Not devices with these tags" },
+];
+
+type ChannelFilter = { types: EventType[]; minSeverity: "info" | "warn" | "bad"; kindMode: KindMode; deviceKinds: DeviceKind[]; tagMode: KindMode; tags: string[] };
 
 /**
  * Whether a channel wants an event. `kind` is the type of the device the event is about, as it is
  * now; null for events about no device (the internet connection, jobs, settings), which the
- * device type filter always lets through.
+ * device type filter always lets through. `tags` likewise: the device's tags now, null for no device.
+ * A device passes "only" when it has any of the channel's tags, and fails "except" the same way.
  */
-export function wants(ch: ChannelFilter, e: { type: EventType; severity: EventSeverity; kind: DeviceKind | null }): boolean {
+export function wants(ch: ChannelFilter, e: { type: EventType; severity: EventSeverity; kind: DeviceKind | null; tags: string[] | null }): boolean {
   if (!ch.types.includes(e.type) || SEVERITY_RANK[e.severity] < SEVERITY_RANK[ch.minSeverity]) return false;
-  if (e.kind === null || ch.kindMode === "all") return true;
-  return ch.deviceKinds.includes(e.kind) === (ch.kindMode === "only");
+  if (e.kind !== null && ch.kindMode !== "all" && ch.deviceKinds.includes(e.kind) !== (ch.kindMode === "only")) return false;
+  if (e.tags !== null && ch.tagMode !== "all" && ch.tags.length && ch.tags.some((t) => hasTag(e.tags!, t)) !== (ch.tagMode === "only")) return false;
+  return true;
 }
 
 /** Email addresses from a comma, semicolon or space separated list. */
@@ -75,5 +89,6 @@ export function channelSummary(ch: ChannelFilter & { groupSec: number }): string
   const when = GROUP_OPTIONS.find((g) => Number(g.value) === ch.groupSec)?.label ?? "";
   const kinds = ch.deviceKinds.map((k) => kindLabels[k]?.toLowerCase() ?? k).join(", ");
   const devices = ch.kindMode === "all" || !kinds ? "" : ch.kindMode === "only" ? ` Only ${kinds}.` : ` Not ${kinds}.`;
-  return `${types.join(", ")}${which}.${devices} ${when}.`;
+  const tags = ch.tagMode === "all" || !ch.tags.length ? "" : ` ${ch.tagMode === "only" ? "Only" : "Not"} tagged ${ch.tags.join(" or ")}.`;
+  return `${types.join(", ")}${which}.${devices}${tags} ${when}.`;
 }

@@ -1,8 +1,8 @@
 import { cookies } from "next/headers";
-import { THEME_COOKIE, type ThemeChoice } from "@/ui/theme";
+import { DEFAULT_THEME, isThemeChoice, THEME_COOKIE, type ThemeChoice } from "@/ui/theme";
 
-/** The person's light/dark choice from the theme switcher's cookie; "system" when they haven't picked. */
+/** The person's theme from the theme switcher's cookie; the default until they pick one. */
 export async function themeChoice(): Promise<ThemeChoice> {
   const v = (await cookies()).get(THEME_COOKIE)?.value;
-  return v === "light" || v === "dark" ? v : "system";
+  return isThemeChoice(v) ? v : DEFAULT_THEME;
 }

@@ -11,9 +11,11 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { setInterfaceWatch } from "@/app/(app)/actions";
 import { Spinner } from "@/components/interactive";
 import { bps, speed } from "@/lib/format";
 import { color, font, mix, radius, s, space } from "@/ui/theme";
+import { scrollbarThumb, scrollbarThumbActive } from "./scroll";
 
 export type IfRow = {
   id: number;
@@ -25,6 +27,10 @@ export type IfRow = {
   inBps: number | null;
   outBps: number | null;
   errors: number;
+  /** Alerts: a person's choice, or null for automatic; and what that comes to. */
+  watch: boolean | null;
+  watched: boolean;
+  duplex: "half" | "full" | null;
 };
 
 type Filter = "all" | "up";
@@ -162,7 +168,7 @@ export function InterfaceTraffic({
             // Themed scrollbar (standard properties, so no stylesheet): a thin thumb in the theme's
             // muted tone on a sunken track, picking up the accent while the pointer is over the list.
             scrollbarWidth: "thin",
-            scrollbarColor: `${listHover ? mix(color.accent, 70) : mix(color.muted, 45)} ${color.sunken}`,
+            scrollbarColor: `${listHover ? scrollbarThumbActive : scrollbarThumb} ${color.sunken}`,
             scrollbarGutter: "stable",
             transition: "scrollbar-color 150ms ease",
           }}
@@ -233,7 +239,7 @@ export function InterfaceTraffic({
               </div>
               <div style={{ ...s.row(space.md), ...s.small, fontSize: "0.84rem" }}>
                 <span style={{ color: !chosen.adminUp ? color.muted : chosen.up ? color.ok : color.muted, fontWeight: 650 }}>{!chosen.adminUp ? "Disabled" : chosen.up ? "Up" : "Down"}</span>
-                {chosen.up && chosen.speedMbps ? <span>{speed(chosen.speedMbps)}</span> : null}
+                {chosen.up && chosen.speedMbps ? <span>{speed(chosen.speedMbps)}{chosen.duplex === "half" ? <strong style={{ color: color.warn }}> half duplex</strong> : null}</span> : null}
                 {chosen.up ? (
                   <span style={{ fontVariantNumeric: "tabular-nums" }}>
                     Now: in {bps(chosen.inBps)}, out {bps(chosen.outBps)}
@@ -241,6 +247,7 @@ export function InterfaceTraffic({
                 ) : null}
                 <span style={{ color: chosen.errors ? color.bad : undefined }}>{chosen.errors ? `${chosen.errors} errors` : "No errors"}</span>
               </div>
+              <WatchControl key={chosen.id} row={chosen} />
             </div>
             {children}
           </>
@@ -248,6 +255,48 @@ export function InterfaceTraffic({
           <p style={s.small}>Pick an interface to see its traffic.</p>
         )}
       </div>
+    </div>
+  );
+}
+
+const watchOptions: { value: "auto" | "on" | "off"; label: string }[] = [
+  { value: "auto", label: "Automatic" },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
+
+/** Alerts for the chosen port: automatic (described ports and LAGs), always, or never. */
+function WatchControl({ row }: { row: IfRow }) {
+  const [pending, start] = useTransition();
+  const current = row.watch === null ? "auto" : row.watch ? "on" : "off";
+  const set = (v: "auto" | "on" | "off") => start(() => setInterfaceWatch(row.id, v === "auto" ? null : v === "on"));
+  const note = row.watch === null ? (row.watched ? "On, because the port has a description or is a LAG." : "Off: no description, so it's treated as an access port.") : null;
+  return (
+    <div style={{ ...s.row(space.sm), ...s.small, fontSize: "0.82rem", alignItems: "center" }} role="group" aria-label={`Alerts for ${row.name}`}>
+      <span style={{ fontWeight: 650, color: color.ink }}>Alerts</span>
+      <span style={{ display: "inline-flex", border: `1px solid ${color.border}`, borderRadius: radius.pill, overflow: "hidden", opacity: pending ? 0.6 : 1 }}>
+        {watchOptions.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            disabled={pending}
+            aria-pressed={current === o.value}
+            onClick={() => set(o.value)}
+            style={{
+              border: 0,
+              padding: "3px 11px",
+              fontSize: "0.8rem",
+              fontWeight: 650,
+              cursor: pending ? "default" : "pointer",
+              background: current === o.value ? color.accentSoft : "transparent",
+              color: current === o.value ? color.accentStrong : color.muted,
+            }}
+          >
+            {o.label}
+          </button>
+        ))}
+      </span>
+      {note ? <span>{note}</span> : null}
     </div>
   );
 }

@@ -14,7 +14,18 @@ import { Select, type SelectOption } from "@/ui/select";
 import { color, mix, radius, s, space } from "@/ui/theme";
 import { useToast } from "@/ui/toast";
 
-type DeviceSettings = { id: number; name: string; kind: string; monitored: boolean; notes: string; snmpProfileId: string };
+type DeviceSettings = {
+  id: number;
+  name: string;
+  kind: string;
+  /** auto = follow the device-type rule. */
+  monitor: "auto" | "always" | "never";
+  /** What the device-type rule says for this device's type. */
+  kindMonitored: boolean;
+  kindLabel: string;
+  notes: string;
+  snmpProfileId: string;
+};
 
 export function EditDevice({ device, profiles, placeholderName }: { device: DeviceSettings; profiles: SelectOption[]; placeholderName: string }) {
   const [state, action, pending] = useActionState<FormState, FormData>(updateDevice.bind(null, device.id), null);
@@ -42,11 +53,28 @@ export function EditDevice({ device, profiles, placeholderName }: { device: Devi
         <Field label="SNMP profile" htmlFor="dev-snmp" hint={profiles.length ? undefined : "Add SNMP profiles on the Settings page."}>
           <Select id="dev-snmp" name="snmpProfileId" label="SNMP profile" defaultValue={device.snmpProfileId} options={[{ value: "auto", label: "Detect automatically" }, ...profiles]} />
         </Field>
+        <Field
+          label="Monitoring"
+          htmlFor="dev-monitor"
+          hint="Monitored devices are pinged every minute, polled over SNMP, and flagged when they stop answering. The device-type rule is in Settings → Monitored devices."
+          style={{ gridColumn: "1 / -1" }}
+        >
+          <Select
+            id="dev-monitor"
+            name="monitor"
+            label="Monitoring"
+            defaultValue={device.monitor}
+            options={[
+              { value: "auto", label: `Follow the device-type rule (${device.kindLabel}: ${device.kindMonitored ? "monitored" : "not monitored, hidden"})` },
+              { value: "always", label: "Always monitor" },
+              { value: "never", label: "Never monitor" },
+            ]}
+          />
+        </Field>
       </FormGrid>
       <Field label="Notes" htmlFor="dev-notes" optional>
         <TextArea id="dev-notes" name="notes" rows={3} defaultValue={device.notes} placeholder="Owner, purpose, Hyper-V host, rack…" />
       </Field>
-      <Checkbox name="monitored" defaultChecked={device.monitored} label="Monitor this device (check it every minute and flag it on the dashboard when it stops answering)" />
       <div>
         <Button type="submit" pending={pending}>
           {pending ? "Saving…" : "Save changes"}

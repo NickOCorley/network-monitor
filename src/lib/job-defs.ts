@@ -4,7 +4,7 @@ import { config } from "./config";
 /** Set by deploy/compose.yaml when the host updater is installed. */
 const updaterMounted = () => Boolean(process.env.NM_STATE_DIR);
 
-export const JOB_NAMES = ["ping", "internet", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "hyperv", "config-backup", "notify", "updates", "prune"] as const;
+export const JOB_NAMES = ["ping", "internet", "services", "certificates", "scan", "identify", "oui", "snmp-discover", "snmp-poll", "snmp-tables", "unifi", "ad", "hyperv", "config-backup", "logs", "capture", "notify", "updates", "prune"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export type JobDef = { name: JobName; label: string; description: string; intervalMs: () => number; enabled: () => boolean; disabledReason?: string };
@@ -13,7 +13,7 @@ export const jobDefs: Record<JobName, JobDef> = {
   ping: {
     name: "ping",
     label: "Ping checks",
-    description: "Pings every monitored device (TCP fallback for hosts that drop ICMP).",
+    description: "Pings every monitored device (TCP fallback for hosts that drop ICMP). Applies Settings → Monitored devices first.",
     intervalMs: () => config.pingIntervalSec * 1000,
     enabled: () => true,
   },
@@ -22,6 +22,21 @@ export const jobDefs: Record<JobName, JobDef> = {
     label: "Internet checks",
     description: "Every 30 seconds, pings the firewall and services on the internet to tell an ISP outage from a local network problem.",
     intervalMs: () => 30_000,
+    enabled: () => true,
+  },
+  services: {
+    name: "services",
+    label: "Service checks",
+    description: "Checks web pages, TCP ports, DNS servers and domain controllers, each on its own interval.",
+    // Every 15s it runs the checks that are due.
+    intervalMs: () => 15_000,
+    enabled: () => true,
+  },
+  certificates: {
+    name: "certificates",
+    label: "Certificate scan",
+    description: "Reads TLS certificates on devices (Settings → Monitoring → Certificate scan ports) and HTTPS service checks, to warn before they expire.",
+    intervalMs: () => 24 * 60 * 60_000,
     enabled: () => true,
   },
   scan: {
@@ -94,8 +109,8 @@ export const jobDefs: Record<JobName, JobDef> = {
   "config-backup": {
     name: "config-backup",
     label: "Configuration backups",
-    description: "Logs in over SSH to devices with backups turned on and saves their configuration when it changed.",
-    intervalMs: () => 24 * 60 * 60_000,
+    description: "Logs in over SSH to devices with backups turned on, saves their configuration when it changed, and logs a warning with the changed lines.",
+    intervalMs: () => config.configBackupHours * 60 * 60_000,
     enabled: () => true,
   },
   notify: {
@@ -112,6 +127,20 @@ export const jobDefs: Record<JobName, JobDef> = {
     intervalMs: () => 5 * 60_000,
     enabled: updaterMounted,
     disabledReason: "Needs the updater on the server, which deploy/install.sh sets up.",
+  },
+  logs: {
+    name: "logs",
+    label: "Syslog and trap receiver",
+    description: "Keeps the syslog (UDP 514) and SNMP trap (UDP 162) listeners running, and reports what arrived.",
+    intervalMs: () => 30_000,
+    enabled: () => true,
+  },
+  capture: {
+    name: "capture",
+    label: "Packet capture",
+    description: "Tells the capture service what to record and how much to keep, and checks that the captures are running.",
+    intervalMs: () => 30_000,
+    enabled: () => true,
   },
   prune: {
     name: "prune",

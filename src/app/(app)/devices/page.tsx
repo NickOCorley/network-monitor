@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { and, eq, ilike, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db } from "@/db";
 import { DEVICE_KINDS, devices, subnets, type Device } from "@/db/schema";
+import { TagList } from "@/components/tag-list";
+import { allTags, deviceWhere, FILTER_KEYS, isFiltered, type DeviceSearch } from "@/lib/device-filters";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Empty, Page, PageHead, Panel, Sources, StatusPill, TableWrap, mono, td, th } from "@/components/bits";
 import { requireUser } from "@/lib/auth";
+import { config } from "@/lib/config";
 import { kindLabels, ms, timeAgo } from "@/lib/format";
 import { ipSortKey } from "@/lib/net";
 import { displayName } from "@/poller/inventory";
@@ -16,10 +19,11 @@ import { Input } from "@/ui/form";
 import { Select } from "@/ui/select";
 import { color, s, space } from "@/ui/theme";
 import { AddDeviceForm, RemoveStale } from "./device-forms";
+import { BulkTag } from "./tag-forms";
 
 export const metadata: Metadata = { title: "Devices" };
 
-type Search = { q?: string; status?: string; kind?: string; subnet?: string; source?: string; sort?: string; dir?: string };
+type Search = DeviceSearch & { sort?: string; dir?: string };
 
 const SORTS = ["status", "name", "ip", "type", "uplink", "source", "response"] as const;
 type SortKey = (typeof SORTS)[number];
@@ -74,21 +78,8 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   const sp = await searchParams;
   const now = Date.now();
   const q = sp.q?.trim() ?? "";
-
-  // Merged addresses (another IP of the same box) are listed under their device, and match for it.
-  const where: SQL[] = [isNull(devices.mergedIntoId)];
-  const otherAddress = (cond: SQL) => sql`exists (select 1 from devices m where m.merged_into_id = ${devices.id} and ${cond})`;
-  if (q) {
-    const like = `%${q}%`;
-    where.push(or(otherAddress(sql`m.ip ilike ${like}`), ilike(devices.ip, like), ilike(devices.name, like), ilike(devices.hostname, like), ilike(devices.mac, like), ilike(devices.sysName, like), ilike(devices.vendor, like), ilike(devices.os, like), ilike(devices.notes, like))!);
-  }
-  if (sp.status === "up" || sp.status === "down" || sp.status === "unknown") where.push(and(eq(devices.status, sp.status), eq(devices.monitored, true))!);
-  if (sp.status === "paused") where.push(eq(devices.monitored, false));
-  if (sp.status === "stale") where.push(sql`coalesce(${devices.lastSeenAt}, ${devices.firstSeenAt}) < now() - interval '14 days'`);
-  if (sp.kind && (DEVICE_KINDS as readonly string[]).includes(sp.kind)) where.push(eq(devices.kind, sp.kind as (typeof DEVICE_KINDS)[number]));
-  if (sp.subnet === "none") where.push(sql`${devices.subnetId} is null`);
-  else if (sp.subnet && Number(sp.subnet)) where.push(or(eq(devices.subnetId, Number(sp.subnet)), otherAddress(sql`m.subnet_id = ${Number(sp.subnet)}`))!);
-  if (sp.source) where.push(sql`${sp.source} = any(${devices.sources})`);
+  const where = deviceWhere(sp);
+  const tags = await allTags();
 
   const uplink = alias(devices, "uplink");
   const rows = await db()
@@ -103,7 +94,7 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
   /** Link for a column header: same filters, this column, flipped direction when it's already the sort. */
   const sortHref = (key: SortKey) => {
     const p = new URLSearchParams();
-    for (const k of ["q", "status", "kind", "subnet", "source"] as const) if (sp[k]) p.set(k, sp[k]!);
+    for (const k of FILTER_KEYS) if (sp[k]) p.set(k, sp[k]!);
     const nextDesc = key === sortKey ? !desc : false;
     if (key !== "ip" || nextDesc) p.set("sort", key);
     if (nextDesc) p.set("dir", "desc");
@@ -123,12 +114,35 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
     .from(devices)
     .where(and(isNull(devices.mergedIntoId), sql`coalesce(${devices.lastSeenAt}, ${devices.firstSeenAt}) < now() - interval '14 days'`));
 
-  const filtered = Boolean(q || sp.status || sp.kind || sp.subnet || sp.source);
+  const filtered = isFiltered(sp);
+  const search: DeviceSearch = Object.fromEntries(FILTER_KEYS.filter((k) => sp[k]).map((k) => [k, sp[k]]));
+  const skipKinds = config.skipKinds;
+  const viewingHidden = sp.status?.startsWith("hidden") ?? false;
+  // Hidden devices that would match the other filters, so a search doesn't seem to miss them.
+  const hiddenMatches = viewingHidden ? 0 : ((await db().select({ n: sql<number>`count(*)::int` }).from(devices).where(and(...deviceWhere({ ...sp, status: "hidden" }))))[0]?.n ?? 0);
+  const hiddenHref = `/devices?${new URLSearchParams({ ...search, status: "hidden" } as Record<string, string>).toString()}`;
 
   return (
     <Page>
       <AutoRefresh seconds={60} />
-      <PageHead title="Devices" intro={`${rows.length} ${filtered ? "matching" : "known"} device${rows.length === 1 ? "" : "s"}. Click one for details, charts and settings.`} />
+      <PageHead
+        title="Devices"
+        intro={
+          <>
+            {rows.length} {filtered ? "matching" : "known"} device{rows.length === 1 ? "" : "s"}. Click one for details, charts and settings.
+            {hiddenMatches ? (
+              <>
+                {" "}
+                <Link href={hiddenHref} style={{ color: color.link, fontWeight: 600 }}>
+                  {hiddenMatches} hidden
+                </Link>{" "}
+                ({skipKinds.length ? "types that aren't monitored, or hidden by MAC" : "hidden by MAC"}).
+              </>
+            ) : null}
+            {viewingHidden ? " Hidden devices aren't monitored. Open one to unhide it or monitor it anyway." : null}
+          </>
+        }
+      />
 
       {/* One text field, so Enter submits; the dropdowns submit as soon as they change. */}
       <form method="get" noValidate role="search" style={{ display: "flex", flexWrap: "wrap", gap: space.sm, alignItems: "center" }}>
@@ -152,6 +166,9 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
               { value: "unknown", label: "Not checked" },
               { value: "paused", label: "Not monitored" },
               { value: "stale", label: "Not seen in 14+ days" },
+              { value: "hidden", label: "Hidden" },
+              { value: "hidden-mac", label: "Hidden by MAC address" },
+              { value: "hidden-kind", label: "Hidden: type not monitored" },
             ]}
           />
         </div>
@@ -184,6 +201,18 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
             ]}
           />
         </div>
+        {tags.length || sp.tag ? (
+          <div style={{ flex: "1 1 150px" }}>
+            <Select
+              name="tag"
+              label="Tag"
+              defaultValue={sp.tag ?? ""}
+              placeholder="Any tag"
+              submitOnChange
+              options={[...tags.map((t) => ({ value: t.tag, label: `${t.tag} (${t.count})` })), ...(sp.tag && sp.tag !== "none" && !tags.some((t) => t.tag === sp.tag) ? [{ value: sp.tag, label: `${sp.tag} (0)` }] : []), { value: "none", label: "No tags" }]}
+            />
+          </div>
+        ) : null}
         {filtered ? (
           <Button href="/devices" variant="ghost" style={{ flex: "none" }}>
             Clear filters
@@ -213,13 +242,20 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
               {rows.map(({ d, uplinkName, uplinkHost, uplinkSys, uplinkIp }) => (
                 <HoverRow key={d.id}>
                   <td style={td}>
-                    <StatusPill status={d.status} paused={!d.monitored} />
+                    <StatusPill status={d.status} paused={!d.monitored} hidden={Boolean(d.hidden)} />
+                    {d.hidden ? <div style={{ ...s.small, fontSize: "0.76rem", marginTop: 4, whiteSpace: "nowrap" }}>{d.hidden === "mac" ? "By MAC address" : "Type not monitored"}</div> : null}
+                    {!d.hidden && d.monitorOverride === true && skipKinds.includes(d.kind) ? <div style={{ ...s.small, fontSize: "0.76rem", marginTop: 4, whiteSpace: "nowrap" }}>Monitored anyway</div> : null}
                   </td>
                   <td style={{ ...td, minWidth: 180 }}>
                     <RowLink href={`/devices/${d.id}`}>
                       {displayName(d)}
                     </RowLink>
                     {d.hostname && d.hostname !== displayName(d) ? <div style={{ ...s.small, fontSize: "0.8rem" }}>{d.hostname}</div> : null}
+                    {d.tags.length ? (
+                      <div style={{ marginTop: 4 }}>
+                        <TagList tags={d.tags} />
+                      </div>
+                    ) : null}
                   </td>
                   <td style={td}>
                     <div style={mono}>{d.ip}</div>
@@ -261,6 +297,9 @@ export default async function DevicesPage({ searchParams }: { searchParams: Prom
       <div style={{ ...s.grid(360, space.lg), alignItems: "start" }}>
         <Panel title="Add a device by hand">
           <AddDeviceForm />
+        </Panel>
+        <Panel title="Tag devices">
+          <BulkTag search={search} count={rows.length} filtered={filtered} suggestions={tags.map((t) => t.tag)} />
         </Panel>
         <Panel title="Clean up">
           <RemoveStale count={stale} />

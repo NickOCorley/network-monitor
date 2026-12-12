@@ -69,10 +69,10 @@ export type ColorTokens = {
 };
 
 /**
- * Light and dark palettes. Hex, so contrast can be checked per mode (every text pair is AA in both).
- * `color` below is what components use: each token is `light-dark(<light>, <dark>)`, which the
- * browser resolves from the page's `color-scheme` (set on <html> from the theme switcher). Pure
- * inline CSS: no stylesheet or media query, and the server HTML is already right for either mode.
+ * The palettes. Hex, so contrast can be checked per theme (every text pair is AA in each).
+ * `color` below is what components use: each token is `var(--nm-<token>, light-dark(<light>, <dark>))`.
+ * The chosen theme's palette goes on <html> as those custom properties (inline, from the root layout
+ * and the theme switcher), so there's no stylesheet and the server HTML is already in the right theme.
  */
 export const light = {
   ink: "#0b1020",
@@ -140,27 +140,238 @@ export const dark = {
   scrim: "rgba(2, 4, 10, 0.72)",
 } as const satisfies ColorTokens;
 
+/** Phosphor green on black, in a monospaced face: a terminal from the movies. */
+export const matrix = {
+  ink: "#d4ffdf",
+  text: "#5cf58a",
+  muted: "#30c35e",
+  faint: "#1f7a3c",
+  border: "#0f3d1d",
+  borderStrong: "#24994a",
+  surface: "#04120a",
+  subtle: "#000000",
+  sunken: "#082014",
+  field: "#020b06",
+
+  brand: "#000000",
+  onBrand: "#b9ffcb",
+  onBrandMuted: "#4fd77a",
+  accent: "#00d143",
+  onAccent: "#001a08",
+  accentStrong: "#39ff6e",
+  accentSoft: "#0a3418",
+  link: "#6dff95",
+
+  ok: "#39ff6e",
+  okBg: "#06240f",
+  warn: "#ffd23f",
+  warnBg: "#2a2205",
+  bad: "#ff6b6b",
+  badBg: "#2c0b0b",
+  info: "#4fd9ff",
+  infoBg: "#052430",
+
+  scrim: "rgba(0, 0, 0, 0.8)",
+} as const satisfies ColorTokens;
+
+/** GNOME's Adwaita (libadwaita) light style: flat, neutral grays and the GNOME blue. */
+export const gnome = {
+  ink: "#1e1e1e",
+  text: "#2e2e33",
+  muted: "#5e5c64",
+  faint: "#9a9996",
+  border: "#deddda",
+  borderStrong: "#87858d",
+  surface: "#ffffff",
+  subtle: "#f6f5f4",
+  sunken: "#ebebed",
+  field: "#ffffff",
+
+  brand: "#242424",
+  onBrand: "#ffffff",
+  onBrandMuted: "#c0bfbc",
+  accent: "#1c71d8",
+  onAccent: "#ffffff",
+  accentStrong: "#0461be",
+  accentSoft: "#e1ecfb",
+  link: "#0461be",
+
+  ok: "#1b7a4b",
+  okBg: "#e3f4ea",
+  warn: "#8a6100",
+  warnBg: "#fcf1d7",
+  bad: "#c01c28",
+  badBg: "#fbe6e7",
+  info: "#0461be",
+  infoBg: "#e1ecfb",
+
+  scrim: "rgba(0, 0, 6, 0.45)",
+} as const satisfies ColorTokens;
+
+/**
+ * Ethan Schoonover's Solarized. The text tones are a step deeper than the reference base00/base0 so
+ * every text pair stays AA; the accents are the Solarized hues, darkened or lightened where needed.
+ */
+export const solarizedLight = {
+  ink: "#073642",
+  text: "#435a61",
+  muted: "#4f6268",
+  faint: "#93a1a1",
+  border: "#e4ddc8",
+  borderStrong: "#7c8c8f",
+  surface: "#fdf6e3",
+  subtle: "#eee8d5",
+  sunken: "#e6dfc8",
+  field: "#fffbf0",
+
+  brand: "#002b36",
+  onBrand: "#fdf6e3",
+  onBrandMuted: "#93a1a1",
+  accent: "#1f6fa8",
+  onAccent: "#ffffff",
+  accentStrong: "#1a659c",
+  accentSoft: "#dfe9e6",
+  link: "#1a659c",
+
+  ok: "#566400",
+  okBg: "#ecedc9",
+  warn: "#7f5f00",
+  warnBg: "#f6e9bf",
+  bad: "#b0241f",
+  badBg: "#f8e0d4",
+  info: "#1a659c",
+  infoBg: "#dfe9e6",
+
+  scrim: "rgba(0, 43, 54, 0.5)",
+} as const satisfies ColorTokens;
+
+export const solarizedDark = {
+  ink: "#eee8d5",
+  text: "#b3bfbe",
+  muted: "#a2afaf",
+  faint: "#657b83",
+  border: "#11505e",
+  borderStrong: "#71878d",
+  surface: "#073642",
+  subtle: "#002b36",
+  sunken: "#0b4251",
+  field: "#00242e",
+
+  brand: "#001f27",
+  onBrand: "#fdf6e3",
+  onBrandMuted: "#93a1a1",
+  accent: "#1f6fa8",
+  onAccent: "#ffffff",
+  accentStrong: "#5fb2ec",
+  accentSoft: "#093a50",
+  link: "#5fb2ec",
+
+  ok: "#a8bd1a",
+  okBg: "#183f22",
+  warn: "#e0ad2a",
+  warnBg: "#2f3a1e",
+  bad: "#f2716b",
+  badBg: "#3a2a30",
+  info: "#5fb2ec",
+  infoBg: "#093a50",
+
+  scrim: "rgba(0, 20, 26, 0.72)",
+} as const satisfies ColorTokens;
+
 /** A value per mode, resolved by the browser from `color-scheme`. */
 export const ld = (lightValue: string, darkValue: string) => `light-dark(${lightValue}, ${darkValue})`;
 
-export const color = Object.fromEntries((Object.keys(light) as (keyof ColorTokens)[]).map((k) => [k, ld(light[k], dark[k])])) as Record<keyof ColorTokens, string>;
+/** What a theme sets besides the color tokens: the brand gradient, the page glow behind it, and type. */
+type ThemeLook = { gradFrom: string; gradTo: string; glowA: string; glowB: string; fontBody?: string; fontDisplay?: string };
 
-/** `color-scheme` for <html>: follow the system, or a person's choice from the theme switcher. */
-export type ThemeChoice = "system" | "light" | "dark";
-export const colorScheme: Record<ThemeChoice, string> = { system: "light dark", light: "light", dark: "dark" };
+const sans = '"Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif';
+const sansDisplay = '"Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif';
+const monoStack = 'ui-monospace, "Cascadia Code", SFMono-Regular, Menlo, Consolas, monospace';
+
+/** The themes a person can pick in the header. Each is light or dark for the browser's own widgets. */
+export type ThemeChoice = "light" | "dark" | "matrix" | "gnome" | "solarized-light" | "solarized-dark";
+
+export type Theme = { label: string; scheme: "light" | "dark"; palette: ColorTokens; look: ThemeLook };
+
+export const themes: Record<ThemeChoice, Theme> = {
+  light: {
+    label: "Light",
+    scheme: "light",
+    palette: light,
+    look: { gradFrom: "#4f46e5", gradTo: "#7c3aed", glowA: "rgba(99, 102, 241, 0.13)", glowB: "rgba(168, 85, 247, 0.09)" },
+  },
+  dark: {
+    label: "Dark",
+    scheme: "dark",
+    palette: dark,
+    look: { gradFrom: "#5b5cf0", gradTo: "#7c4dff", glowA: "rgba(99, 102, 241, 0.16)", glowB: "rgba(168, 85, 247, 0.12)" },
+  },
+  matrix: {
+    label: "Matrix",
+    scheme: "dark",
+    palette: matrix,
+    look: { gradFrom: "#00a83a", gradTo: "#2bd960", glowA: "rgba(0, 255, 65, 0.09)", glowB: "rgba(0, 200, 60, 0.06)", fontBody: monoStack, fontDisplay: monoStack },
+  },
+  gnome: {
+    label: "GNOME",
+    scheme: "light",
+    palette: gnome,
+    look: { gradFrom: "#3584e4", gradTo: "#1c71d8", glowA: "transparent", glowB: "transparent", fontBody: `"Adwaita Sans", Cantarell, ${sans}`, fontDisplay: `"Adwaita Sans", Cantarell, ${sansDisplay}` },
+  },
+  "solarized-light": {
+    label: "Solarized Light",
+    scheme: "light",
+    palette: solarizedLight,
+    look: { gradFrom: "#268bd2", gradTo: "#6c71c4", glowA: "rgba(181, 137, 0, 0.10)", glowB: "rgba(42, 161, 152, 0.08)" },
+  },
+  "solarized-dark": {
+    label: "Solarized Dark",
+    scheme: "dark",
+    palette: solarizedDark,
+    look: { gradFrom: "#1f6fa8", gradTo: "#6c71c4", glowA: "rgba(38, 139, 210, 0.14)", glowB: "rgba(42, 161, 152, 0.10)" },
+  },
+};
+
 export const THEME_COOKIE = "nm-theme";
+/** Until someone picks a theme. */
+export const DEFAULT_THEME: ThemeChoice = "dark";
+export const isThemeChoice = (v: unknown): v is ThemeChoice => typeof v === "string" && Object.hasOwn(themes, v);
+
+const cssVar = (name: string) => `--nm-${name}`;
+
+/**
+ * The custom properties a theme puts on <html>: the root layout sets them on the server, the theme
+ * switcher in the browser. Every token below reads its property, falling back to the light/dark default.
+ */
+export function themeVars(choice: ThemeChoice): Record<string, string> {
+  const t = themes[choice];
+  const vars: Record<string, string> = {};
+  for (const k of Object.keys(t.palette) as (keyof ColorTokens)[]) vars[cssVar(k)] = t.palette[k];
+  vars[cssVar("grad-from")] = t.look.gradFrom;
+  vars[cssVar("grad-to")] = t.look.gradTo;
+  vars[cssVar("glow-a")] = t.look.glowA;
+  vars[cssVar("glow-b")] = t.look.glowB;
+  vars[cssVar("font-body")] = t.look.fontBody ?? sans;
+  vars[cssVar("font-display")] = t.look.fontDisplay ?? sansDisplay;
+  return vars;
+}
+
+const themed = (name: string, fallback: string) => `var(${cssVar(name)}, ${fallback})`;
+
+export const color = Object.fromEntries((Object.keys(light) as (keyof ColorTokens)[]).map((k) => [k, themed(k, ld(light[k], dark[k]))])) as Record<keyof ColorTokens, string>;
 
 /** Brand gradient (primary buttons, the logo tile) and the page backdrop glow. */
 export const gradient = {
-  accent: `linear-gradient(135deg, ${ld("#4f46e5", "#5b5cf0")} 0%, ${ld("#7c3aed", "#7c4dff")} 100%)`,
-  page: `radial-gradient(1100px 520px at 8% -12%, ${ld("rgba(99, 102, 241, 0.13)", "rgba(99, 102, 241, 0.16)")}, transparent 70%), radial-gradient(900px 480px at 100% -8%, ${ld("rgba(168, 85, 247, 0.09)", "rgba(168, 85, 247, 0.12)")}, transparent 70%)`,
+  accent: `linear-gradient(135deg, ${themed("grad-from", ld("#4f46e5", "#5b5cf0"))} 0%, ${themed("grad-to", ld("#7c3aed", "#7c4dff"))} 100%)`,
+  page: `radial-gradient(1100px 520px at 8% -12%, ${themed("glow-a", ld("rgba(99, 102, 241, 0.13)", "rgba(99, 102, 241, 0.16)"))}, transparent 70%), radial-gradient(900px 480px at 100% -8%, ${themed("glow-b", ld("rgba(168, 85, 247, 0.09)", "rgba(168, 85, 247, 0.12)"))}, transparent 70%)`,
 } as const;
 
 export const font = {
-  body: '"Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif',
+  body: themed("font-body", sans),
   /** Headings. */
-  display: '"Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif',
-  mono: 'ui-monospace, "Cascadia Code", SFMono-Regular, Menlo, Consolas, monospace',
+  display: themed("font-display", sansDisplay),
+  /** Not themed: the SSH terminal hands it to xterm, which can't read a CSS variable. */
+  mono: monoStack,
 } as const;
 
 export const space = { xs: 4, sm: 8, md: 16, lg: 24, xl: 40, xxl: 64 } as const;

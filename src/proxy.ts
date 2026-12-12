@@ -12,6 +12,7 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Everything except the login and first-run setup pages, the health check and the icons.
-  matcher: ["/((?!login|setup|api/oz/health|_next/|icon.svg|apple-icon.png|favicon.ico).*)"],
+  // Everything except the login and first-run setup pages, the health check, the icons, and the
+  // read-only API, which takes API tokens instead of the cookie and checks them itself (apiReader).
+  matcher: ["/((?!login|setup|api/oz/health|api/metrics$|api/v1/|_next/|icon.svg|apple-icon.png|favicon.ico).*)"],
 };

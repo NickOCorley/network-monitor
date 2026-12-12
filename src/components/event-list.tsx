@@ -2,11 +2,13 @@ import type { Event } from "@/db/schema";
 import { timeAgo } from "@/lib/format";
 import { tones } from "@/ui/notice";
 import { Icon } from "@/ui/icon";
-import { color, mix, s } from "@/ui/theme";
+import Link from "next/link";
+import { color, font, mix, s } from "@/ui/theme";
 import { Empty } from "./bits";
 import { RowLink } from "./interactive";
+import { scrollArea } from "./scroll";
 
-const typeLabel: Record<Event["type"], string> = { down: "Went down", up: "Back up", new: "New device", changed: "Changed", job: "Job", access: "Access", health: "Health" };
+const typeLabel: Record<Event["type"], string> = { down: "Went down", up: "Back up", new: "New device", changed: "Changed", job: "Job", access: "Access", health: "Health", interface: "Interface", service: "Service", certificate: "Certificate", address: "IP address", log: "Syslog / trap" };
 
 /** The stored message minus what the row already shows (the device name and the event type). */
 function detail(e: Event): string {
@@ -52,7 +54,44 @@ export function EventList({ events, now, showDevice = true, groupByDay = false }
                   )}
                   <span style={{ fontSize: "0.75rem", fontWeight: 650, color: t.fg }}>{typeLabel[e.type]}</span>
                 </span>
-                <span style={{ ...s.small, fontSize: "0.84rem", overflowWrap: "anywhere" }}>{detail(e)}</span>
+                <span style={{ ...s.small, fontSize: "0.84rem", overflowWrap: "anywhere" }}>
+                  {detail(e)}
+                  {e.href ? (
+                    <>
+                      {" "}
+                      <Link href={e.href} style={{ color: color.accentStrong, fontWeight: 600, whiteSpace: "nowrap" }}>
+                        View
+                      </Link>
+                    </>
+                  ) : null}
+                </span>
+                {e.detail ? (
+                  <details style={{ fontSize: "0.82rem" }}>
+                    <summary style={{ cursor: "pointer", color: color.muted, width: "fit-content" }}>Details</summary>
+                    <pre
+                      style={{
+                        margin: "6px 0 2px",
+                        padding: "8px 10px",
+                        background: color.sunken,
+                        borderRadius: 6,
+                        fontFamily: font.mono,
+                        fontSize: "0.78rem",
+                        lineHeight: 1.5,
+                        whiteSpace: "pre-wrap",
+                        overflowWrap: "anywhere",
+                        maxHeight: 320,
+                        overflowY: "auto",
+                        ...scrollArea,
+                      }}
+                    >
+                      {e.detail.split("\n").map((l, i) => (
+                        <span key={i} style={{ display: "block", color: l.startsWith("+ ") ? color.ok : l.startsWith("- ") ? color.bad : l.startsWith("@@") ? color.muted : color.text }}>
+                          {l}
+                        </span>
+                      ))}
+                    </pre>
+                  </details>
+                ) : null}
               </div>
               <time dateTime={e.at.toISOString()} title={e.at.toLocaleString()} style={{ ...s.small, fontSize: "0.8rem", flex: "none", whiteSpace: "nowrap", alignSelf: "flex-start", paddingTop: 2 }}>
                 {timeAgo(e.at, now)}

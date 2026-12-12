@@ -20,14 +20,23 @@ const OID = {
   ifPhysAddress: "1.3.6.1.2.1.2.2.1.6",
   ifAdminStatus: "1.3.6.1.2.1.2.2.1.7",
   ifOperStatus: "1.3.6.1.2.1.2.2.1.8",
+  ifLastChange: "1.3.6.1.2.1.2.2.1.9",
   ifInOctets: "1.3.6.1.2.1.2.2.1.10",
+  ifInUcastPkts: "1.3.6.1.2.1.2.2.1.11",
+  ifInDiscards: "1.3.6.1.2.1.2.2.1.13",
   ifInErrors: "1.3.6.1.2.1.2.2.1.14",
   ifOutOctets: "1.3.6.1.2.1.2.2.1.16",
+  ifOutUcastPkts: "1.3.6.1.2.1.2.2.1.17",
+  ifOutDiscards: "1.3.6.1.2.1.2.2.1.19",
   ifOutErrors: "1.3.6.1.2.1.2.2.1.20",
+  // EtherLike-MIB: dot3StatsDuplexStatus, indexed by ifIndex. 1 unknown, 2 half, 3 full.
+  dot3StatsDuplexStatus: "1.3.6.1.2.1.10.7.2.1.19",
   // ifXTable columns
   ifName: "1.3.6.1.2.1.31.1.1.1.1",
   ifHCInOctets: "1.3.6.1.2.1.31.1.1.1.6",
+  ifHCInUcastPkts: "1.3.6.1.2.1.31.1.1.1.7",
   ifHCOutOctets: "1.3.6.1.2.1.31.1.1.1.10",
+  ifHCOutUcastPkts: "1.3.6.1.2.1.31.1.1.1.11",
   ifHighSpeed: "1.3.6.1.2.1.31.1.1.1.15",
   ifAlias: "1.3.6.1.2.1.31.1.1.1.18",
   // Bridge / forwarding tables
@@ -116,11 +125,14 @@ export function walk(session: Session, oid: string, limit = 20000): Promise<[str
       oid,
       20,
       (varbinds) => {
+        const before = rows.length;
         for (const vb of varbinds) {
           if (snmp.isVarbindError(vb)) continue;
           rows.push([vb.oid.slice(oid.length + 1), vb.value]);
         }
-        if (rows.length >= limit) return true;
+        // Some agents answer past the end of their MIB with noSuchObject at the same OID instead of
+        // endOfMibView, which would ask for that OID again forever.
+        if (rows.length >= limit || rows.length === before) return true;
       },
       // A column the device doesn't implement ends the walk with an error: treat it as empty.
       (error: Error | null) => (error?.name === "RequestTimedOutError" ? reject(new Error(`SNMP timed out reading ${oid} after ${rows.length} rows`)) : resolve(rows)),
@@ -189,6 +201,14 @@ export type IfRow = {
   outOctets: number | null;
   inErrors: number | null;
   outErrors: number | null;
+  inDiscards: number | null;
+  outDiscards: number | null;
+  /** Unicast packets, for error and discard rates. */
+  inPkts: number | null;
+  outPkts: number | null;
+  /** sysUpTime (hundredths of a second) at the last link change: moves even when a link bounces between two polls. */
+  lastChange: number | null;
+  duplex: "half" | "full" | null;
   /** True when the octet counters are 64-bit (ifHC*), so wraps are not a concern. */
   hc: boolean;
   /**
@@ -200,6 +220,8 @@ export type IfRow = {
 
 // ethernetCsmacd, fastEther, fastEtherFX, gigabitEthernet.
 const ETHERNET_TYPES = new Set([6, 62, 69, 117]);
+const duplexOf = (v: number | null): "half" | "full" | null => (v === 2 ? "half" : v === 3 ? "full" : null);
+
 /** ifOperStatus notPresent(6): "some component is missing". */
 const NOT_PRESENT = 6;
 const IF_INDEX_OID = "1.3.6.1.2.1.2.2.1.1.";
@@ -226,14 +248,18 @@ export async function getInterfaces(ip: string, p: Credentials, timeout = 4000):
       "ifPhysAddress",
       "ifAdminStatus",
       "ifOperStatus",
+      "ifLastChange",
       "ifInOctets",
       "ifInErrors",
+      "ifInDiscards",
       "ifOutOctets",
       "ifOutErrors",
+      "ifOutDiscards",
       "ifName",
       "ifAlias",
       "ifHighSpeed",
-      ...(p.version === "1" ? [] : (["ifHCInOctets", "ifHCOutOctets"] as const)),
+      "dot3StatsDuplexStatus",
+      ...(p.version === "1" ? (["ifInUcastPkts", "ifOutUcastPkts"] as const) : (["ifHCInOctets", "ifHCOutOctets", "ifHCInUcastPkts", "ifHCOutUcastPkts"] as const)),
     ] as const;
     for (const key of want) {
       const rows = await walk(s, OID[key]);
@@ -263,6 +289,12 @@ export async function getInterfaces(ip: string, p: Credentials, timeout = 4000):
         outOctets: hcOut ?? toNumber(c("ifOutOctets")),
         inErrors: toNumber(c("ifInErrors")),
         outErrors: toNumber(c("ifOutErrors")),
+        inDiscards: toNumber(c("ifInDiscards")),
+        outDiscards: toNumber(c("ifOutDiscards")),
+        inPkts: toNumber(c("ifHCInUcastPkts")) ?? toNumber(c("ifInUcastPkts")),
+        outPkts: toNumber(c("ifHCOutUcastPkts")) ?? toNumber(c("ifOutUcastPkts")),
+        lastChange: toNumber(c("ifLastChange")),
+        duplex: duplexOf(toNumber(c("dot3StatsDuplexStatus"))),
         hc: hcIn !== null && hcOut !== null,
         present: oper !== NOT_PRESENT,
       };

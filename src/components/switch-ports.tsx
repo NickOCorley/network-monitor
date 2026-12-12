@@ -12,6 +12,7 @@ import { Panel } from "@/components/bits";
 import { KindIcon } from "@/components/device-icon";
 import { bps, speed } from "@/lib/format";
 import { color, font, mix, radius, s, space } from "@/ui/theme";
+import { scrollArea } from "./scroll";
 
 export type PortInfo = {
   ifIndex: number;
@@ -159,7 +160,7 @@ export function SwitchPorts({ units, hiddenUnits, lags, attachments }: { units: 
     <Panel title="Ports" actions={allButton}>
     <div style={s.stack(space.md)}>
       {units.map((unit) => (
-      <div key={unit.name} style={{ overflowX: "auto", paddingBottom: 4 }}>
+      <div key={unit.name} style={{ overflowX: "auto", ...scrollArea, paddingBottom: 4 }}>
         {units.length > 1 ? <div style={{ ...s.small, fontWeight: 650, marginBottom: 6 }}>Unit {unit.name}</div> : null}
         <div
           role="group"
@@ -299,7 +300,7 @@ function AllPorts({ ports, attachments, onPick }: { ports: PortInfo[]; attachmen
         </span>
       </div>
       {rows.length ? (
-        <div style={{ overflowX: "auto" }}>
+        <div style={{ overflowX: "auto", ...scrollArea }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
               <tr style={{ textAlign: "left" }}>
@@ -391,7 +392,7 @@ function PortDetail({ port, att }: { port: PortInfo; att: PortAttachments | unde
         </span>
       </div>
       {devices.length || macs.length ? (
-        <div style={{ overflowX: "auto" }}>
+        <div style={{ overflowX: "auto", ...scrollArea }}>
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <tbody>
               {devices.map((d) => (

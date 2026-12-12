@@ -1,6 +1,7 @@
 /**
  * Device health from SNMP: headline tiles (CPU, memory, system temperature), CPU/memory and
- * temperature charts, then disks, storage (RAID groups, volumes, file systems) and fans.
+ * temperature charts, then disks, storage (RAID groups, volumes, file systems), UPS, printer
+ * supplies and fans.
  * Server-rendered; the charts are the client TimeChart. Status is never color alone: each problem
  * carries a word ("Abnormal", "92% full").
  */
@@ -10,6 +11,7 @@ import { Badge } from "@/ui/components";
 import { TimeChart, type Series } from "@/components/time-chart";
 import { bytes } from "@/lib/format";
 import { color, font, mix, radius, s, space } from "@/ui/theme";
+import { scrollArea } from "@/components/scroll";
 
 export type HealthChart = { times: number[]; series: Series[] };
 
@@ -17,6 +19,16 @@ const tone = (st: MetricStatus) => (st === "bad" ? "bad" : st === "warn" ? "warn
 const toneColor = (st: MetricStatus) => (st === "bad" ? color.bad : st === "warn" ? color.warn : color.accent);
 const pct = (v: number | null) => (v === null ? "—" : `${Math.round(v)}%`);
 const celsius = (v: number | null) => (v === null ? "—" : `${Math.round(v)} °C`);
+const minutes = (v: number | null) => (v === null ? "—" : v >= 120 ? `${Math.floor(v / 60)} h ${Math.round(v % 60)} min` : `${Math.round(v)} min`);
+
+/** One problem in a few words, for the banner. */
+function problemText(p: DeviceMetric): string {
+  const name = `${p.group === "ups" ? `UPS ${p.label.toLowerCase()}` : p.label}${p.detail && p.group === "disk" ? ` (${p.detail.split(" · ")[0]})` : ""}`;
+  if (p.group === "supply") return `${name}: ${p.value === null ? p.statusText : `${pct(p.value)} ${p.detail === "waste" ? "full" : "left"}`}`;
+  if (p.unit === "min") return `${name}: ${minutes(p.value)}`;
+  if (p.group === "ups" && p.unit === "%") return `${name}: ${pct(p.value)}`;
+  return `${name}: ${p.statusText && !/^(good|ready)$/i.test(p.statusText) ? p.statusText : p.unit === "%" ? `${pct(p.value)} full` : p.unit === "C" ? celsius(p.value) : p.unit === "rpm" ? "fan stopped" : "check it"}`;
+}
 
 function Meter({ value, status, label }: { value: number | null; status: MetricStatus; label: string }) {
   return (
@@ -64,6 +76,9 @@ export function DeviceHealth({ metrics, usage, temps, rangeLabel }: { metrics: D
   const disks = by("disk");
   const storage = [...by("raid"), ...by("volume"), ...by("filesystem")];
   const fans = by("fan");
+  const upsBy = (k: string) => metrics.find((m) => m.key === `ups:${k}`);
+  const printerState = by("printer")[0];
+  const supplies = by("supply");
   const problems = metrics.filter((m) => m.status === "warn" || m.status === "bad");
 
   return (
@@ -74,9 +89,7 @@ export function DeviceHealth({ metrics, usage, temps, rangeLabel }: { metrics: D
             {problems.length} reading{problems.length === 1 ? " needs" : "s need"} attention
           </strong>
           <span style={{ fontSize: "0.86rem", color: color.text }}>
-            {problems
-              .map((p) => `${p.label}${p.detail && p.group === "disk" ? ` (${p.detail.split(" · ")[0]})` : ""}: ${p.statusText && !/^(good|ready)$/i.test(p.statusText) ? p.statusText : p.unit === "%" ? `${pct(p.value)} full` : p.unit === "C" ? celsius(p.value) : p.unit === "rpm" ? "fan stopped" : "check it"}`)
-              .join(" · ")}
+            {problems.map(problemText).join(" · ")}
           </span>
         </div>
       ) : null}
@@ -106,7 +119,7 @@ export function DeviceHealth({ metrics, usage, temps, rangeLabel }: { metrics: D
 
       {disks.length ? (
         <Section title="Disks">
-          <div style={{ overflowX: "auto", border: `1px solid ${color.border}`, borderRadius: radius.md }}>
+          <div style={{ overflowX: "auto", ...scrollArea, border: `1px solid ${color.border}`, borderRadius: radius.md }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr>
@@ -165,6 +178,51 @@ export function DeviceHealth({ metrics, usage, temps, rangeLabel }: { metrics: D
                 )}
               </div>
             ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {upsBy("source") || upsBy("charge") ? (
+        <Section title="UPS">
+          <div style={{ ...s.grid(170, space.sm) }}>
+            {upsBy("source") ? <Tile label="Power" value={<span style={{ fontSize: "1.1rem", color: upsBy("source")!.status === "ok" ? color.ink : toneColor(upsBy("source")!.status) }}>{upsBy("source")!.statusText}</span>} /> : null}
+            {upsBy("charge") ? <Tile label="Battery charge" value={pct(upsBy("charge")!.value)} meter={<Meter value={upsBy("charge")!.value} status={upsBy("charge")!.status} label="Battery charge" />} /> : null}
+            {upsBy("runtime") ? <Tile label="Runtime left" value={<span style={{ color: upsBy("runtime")!.status === "ok" ? color.ink : toneColor(upsBy("runtime")!.status) }}>{minutes(upsBy("runtime")!.value)}</span>} sub="At the current load" /> : null}
+            {upsBy("load") ? <Tile label="Load" value={pct(upsBy("load")!.value)} meter={<Meter value={upsBy("load")!.value} status={upsBy("load")!.status} label="UPS load" />} /> : null}
+            {upsBy("battery") ? <Tile label="Battery" value={<StateBadge m={upsBy("battery")!} />} sub={upsBy("alarms")?.status !== "ok" ? upsBy("alarms")?.statusText : "No alarms"} /> : null}
+          </div>
+        </Section>
+      ) : null}
+
+      {printerState || supplies.length ? (
+        <Section title="Printer">
+          <div style={s.stack(space.sm)}>
+            {printerState ? (
+              <div style={{ ...s.row(space.sm), fontSize: "0.9rem" }}>
+                <StateBadge m={printerState} />
+                {printerState.detail ? <span style={{ fontFamily: font.mono, fontSize: "0.82rem", color: color.muted }}>{printerState.detail}</span> : null}
+              </div>
+            ) : null}
+            {supplies.length ? (
+              <div style={{ ...s.grid(220, space.sm) }}>
+                {supplies.map((m) => {
+                  const waste = m.detail === "waste";
+                  return (
+                    <div key={m.id} style={{ ...s.stack(6), padding: "10px 12px", border: `1px solid ${m.status === "ok" || m.status === "unknown" ? color.border : mix(toneColor(m.status), 40)}`, borderRadius: radius.md, minWidth: 0 }}>
+                      <div style={{ ...s.between(space.sm), flexWrap: "nowrap" }}>
+                        <span style={{ fontWeight: 650, color: color.ink, fontSize: "0.88rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={m.label}>
+                          {m.label}
+                        </span>
+                        <span style={{ fontVariantNumeric: "tabular-nums", fontSize: "0.86rem", color: m.status === "ok" || m.status === "unknown" ? color.text : toneColor(m.status), whiteSpace: "nowrap" }}>
+                          {m.value === null ? m.statusText : `${pct(m.value)} ${waste ? "full" : "left"}`}
+                        </span>
+                      </div>
+                      {m.value !== null ? <Meter value={m.value} status={m.status} label={`${m.label} ${waste ? "full" : "left"}`} /> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </Section>
       ) : null}

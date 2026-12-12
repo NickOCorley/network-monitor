@@ -11,6 +11,7 @@ import { requireUser } from "@/lib/auth";
 import { displayName } from "@/poller/inventory";
 import { buttonStyle } from "@/ui/components";
 import { color, font, gradient, mix, radius, s, space } from "@/ui/theme";
+import { scrollArea } from "@/components/scroll";
 
 type Params = { id: string; backupId: string };
 
@@ -88,7 +89,7 @@ export default async function ConfigPage({ params, searchParams }: { params: Pro
         }
         pad={false}
       >
-        <div style={{ overflowX: "auto", padding: "12px 0" }}>
+        <div style={{ overflowX: "auto", ...scrollArea, padding: "12px 0" }}>
           {full ? (
             <pre style={{ ...code, padding: "0 18px" }}>{b.content}</pre>
           ) : patch && patch.hunks.length ? (

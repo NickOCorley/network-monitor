@@ -15,7 +15,14 @@ const APP = "Slice Network Monitor";
 const MAX_LINES = 25;
 const TIMEOUT_MS = 20_000;
 
-export type NotifyEvent = Pick<Event, "id" | "at" | "deviceId" | "label" | "type" | "severity" | "message">;
+export type NotifyEvent = Pick<Event, "id" | "at" | "deviceId" | "label" | "type" | "severity" | "message"> & Partial<Pick<Event, "detail" | "href">>;
+
+/** Lines of an event's detail put in a message; the rest is a link away. */
+const MAX_DETAIL_LINES = 40;
+const detailLines = (e: NotifyEvent): string[] => {
+  const lines = e.detail?.split("\n") ?? [];
+  return lines.length > MAX_DETAIL_LINES ? [...lines.slice(0, MAX_DETAIL_LINES), `… ${lines.length - MAX_DETAIL_LINES} more lines`] : lines;
+};
 
 /* ------------------------------ Message text ------------------------------ */
 
@@ -28,7 +35,8 @@ function line(e: NotifyEvent): string {
   return e.label && !e.message.includes(e.label) ? `${e.label}: ${e.message}` : e.message;
 }
 
-const deviceUrl = (e: NotifyEvent) => (config.portalUrl && e.deviceId ? `${config.portalUrl}/devices/${e.deviceId}` : null);
+/** Where an event links: the page it names (a configuration diff), else its device. */
+const deviceUrl = (e: NotifyEvent) => (!config.portalUrl ? null : e.href ? `${config.portalUrl}${e.href}` : e.deviceId ? `${config.portalUrl}/devices/${e.deviceId}` : null);
 const eventsUrl = () => (config.portalUrl ? `${config.portalUrl}/events` : null);
 
 /** Subject or title: the worst event, and how many more there are. */
@@ -39,13 +47,22 @@ export function headline(events: NotifyEvent[]): string {
 
 function plainText(events: NotifyEvent[]): string {
   const shown = events.slice(0, MAX_LINES);
-  const rows = shown.map((e) => `${dot[e.severity]} ${when(e.at)}  ${line(e)}${deviceUrl(e) ? `\n   ${deviceUrl(e)}` : ""}`);
+  const rows = shown.map((e) => [`${dot[e.severity]} ${when(e.at)}  ${line(e)}`, ...detailLines(e).map((l) => `     ${l}`), ...(deviceUrl(e) ? [`   ${deviceUrl(e)}`] : [])].join("\n"));
   if (events.length > shown.length) rows.push(`…and ${events.length - shown.length} more.`);
   if (eventsUrl()) rows.push("", `Event log: ${eventsUrl()}`);
   return rows.join("\n");
 }
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+/** An event's detail as a code block, changed lines in green and red. */
+function detailHtml(e: NotifyEvent): string {
+  const lines = detailLines(e);
+  if (!lines.length) return "";
+  const tint = (l: string) => (l.startsWith("+ ") ? "#1b5e20" : l.startsWith("- ") ? "#b71c1c" : l.startsWith("@@") ? "#888" : "#1a1a1a");
+  const body = lines.map((l) => `<span style="color:${tint(l)}">${esc(l)}</span>`).join("\n");
+  return `<pre style="margin:8px 0 0;padding:8px 10px;background:#f4f5f7;border-radius:4px;font-family:Consolas,Menlo,monospace;font-size:12px;line-height:1.45;white-space:pre-wrap">${body}</pre>`;
+}
 
 function html(events: NotifyEvent[], title: string): string {
   const shown = events.slice(0, MAX_LINES);
@@ -56,7 +73,7 @@ function html(events: NotifyEvent[], title: string): string {
       return `<tr>
 <td style="padding:8px 10px;border-bottom:1px solid #e6e6e6;vertical-align:top"><span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${hex[e.severity]}"></span></td>
 <td style="padding:8px 10px;border-bottom:1px solid #e6e6e6;vertical-align:top;white-space:nowrap;color:#666">${esc(when(e.at))}</td>
-<td style="padding:8px 10px;border-bottom:1px solid #e6e6e6;vertical-align:top">${label}${label ? "<br>" : ""}${esc(e.message)}</td>
+<td style="padding:8px 10px;border-bottom:1px solid #e6e6e6;vertical-align:top">${label}${label ? "<br>" : ""}${esc(e.message)}${detailHtml(e)}</td>
 </tr>`;
     })
     .join("\n");
@@ -128,7 +145,12 @@ function webhookBody(format: ChannelFormat, events: NotifyEvent[]): { body: stri
       return { body: plainText(events), type: "text/plain; charset=utf-8", headers: { Title: title.replace(/[^\x20-\x7e]/g, "?").slice(0, 200), Tags: events.some((e) => e.severity === "bad") ? "rotating_light" : "information_source" } };
     case "slack": {
       const link = (e: NotifyEvent) => (deviceUrl(e) && e.label ? `<${deviceUrl(e)}|${e.label}>` : e.label);
-      const rows = shown.map((e) => `${dot[e.severity]} ${when(e.at)} · *${link(e) || "Network Monitor"}*: ${e.message}`);
+      const rows = shown.map((e) => {
+        const head = `${dot[e.severity]} ${when(e.at)} · *${link(e) || "Network Monitor"}*: ${e.message}`;
+        const lines = detailLines(e);
+        // Slack escapes: &, < and > are control characters in its markup.
+        return lines.length ? `${head}\n\`\`\`${lines.join("\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}\`\`\`` : head;
+      });
       if (more) rows.push(`…and ${more} more.`);
       if (eventsUrl()) rows.push(`<${eventsUrl()}|Open the event log>`);
       return { body: JSON.stringify({ text: `*${title}*\n${rows.join("\n")}` }), type: "application/json" };
@@ -148,6 +170,17 @@ function webhookBody(format: ChannelFormat, events: NotifyEvent[]): { body: stri
             items: [
               { type: "TextBlock", text: `${e.label || "Network Monitor"} · ${when(e.at)}`, weight: "Bolder", color: colorOf[e.severity], wrap: true, spacing: "None" },
               { type: "TextBlock", text: e.message, wrap: true, spacing: "None" },
+              // One block per line: Teams' text blocks collapse single newlines.
+              ...detailLines(e).map((l, i) => ({
+                type: "TextBlock",
+                text: l,
+                fontType: "Monospace",
+                size: "Small",
+                wrap: true,
+                spacing: i === 0 ? "Small" : "None",
+                color: l.startsWith("+ ") ? "Good" : l.startsWith("- ") ? "Attention" : "Default",
+                isSubtle: l.startsWith("@@"),
+              })),
             ],
             ...(deviceUrl(e) ? { selectAction: { type: "Action.OpenUrl", url: deviceUrl(e) } } : {}),
           })),
@@ -164,7 +197,7 @@ function webhookBody(format: ChannelFormat, events: NotifyEvent[]): { body: stri
           title,
           count: events.length,
           url: eventsUrl(),
-          events: events.map((e) => ({ id: e.id, at: e.at.toISOString(), type: e.type, severity: e.severity, label: e.label, message: e.message, deviceId: e.deviceId, url: deviceUrl(e) })),
+          events: events.map((e) => ({ id: e.id, at: e.at.toISOString(), type: e.type, severity: e.severity, label: e.label, message: e.message, detail: e.detail ?? null, deviceId: e.deviceId, url: deviceUrl(e) })),
         }),
         type: "application/json",
       };

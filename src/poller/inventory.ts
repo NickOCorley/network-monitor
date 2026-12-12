@@ -6,16 +6,27 @@
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { devices, events, interfaces, subnets, type Device, type DeviceKind, type DeviceSource } from "@/db/schema";
+import { monitoringFor } from "@/lib/monitoring";
 import { cidrContains, normalizeMac, parseCidr, vendorFromMac } from "@/lib/net";
 
 export function displayName(d: Pick<Device, "name" | "hostname" | "sysName" | "ip">): string {
   return d.name || d.hostname?.split(".")[0] || d.sysName || d.ip;
 }
 
-export async function logEvent(e: { deviceId?: number | null; label: string; type: (typeof events.$inferInsert)["type"]; severity?: (typeof events.$inferInsert)["severity"]; message: string }) {
+export async function logEvent(e: {
+  deviceId?: number | null;
+  label: string;
+  type: (typeof events.$inferInsert)["type"];
+  severity?: (typeof events.$inferInsert)["severity"];
+  message: string;
+  /** Extra lines, shown folded in the portal and included in notifications. */
+  detail?: string | null;
+  /** Portal path with more about it. */
+  href?: string | null;
+}) {
   await db()
     .insert(events)
-    .values({ deviceId: e.deviceId ?? null, label: e.label, type: e.type, severity: e.severity ?? "info", message: e.message });
+    .values({ deviceId: e.deviceId ?? null, label: e.label, type: e.type, severity: e.severity ?? "info", message: e.message, detail: e.detail ?? null, href: e.href ?? null });
 }
 
 /** Best guess at what a device is, from whatever we know. Earlier rules win. */
@@ -32,6 +43,12 @@ const ENTERPRISE_KINDS = new Map<number, DeviceKind>([
   [3097, "firewall"], // WatchGuard
   [2620, "firewall"], // Check Point
   [14988, "router"], // MikroTik
+  [318, "ups"], // APC (Schneider Electric)
+  [3808, "ups"], // CyberPower
+  [534, "ups"], // Eaton
+  [705, "ups"], // Eaton (Powerware)
+  [476, "ups"], // Vertiv (Liebert)
+  [850, "ups"], // Tripp Lite
 ]);
 
 export function kindFromSysObjectId(oid: string | null | undefined): DeviceKind | null {
@@ -53,6 +70,7 @@ export function inferKind(d: { mac?: string | null; sysDescr?: string | null; sy
   if (/switch|procurve|aruba|catalyst|cisco ios|nx-os|junos|netgear|tp-link|jetstream|dell.*networking|powerconnect|edgeswitch|usw|routeros/.test(descr)) {
     return /router|routeros/.test(descr) && !/switch/.test(descr) ? "router" : "switch";
   }
+  if (/smart-ups|back-ups|\bups\b|powerware|ups network management/.test(descr)) return "ups";
   if (/printer|laserjet|officejet|ricoh|kyocera|xerox|brother|lexmark|canon/.test(descr)) return "printer";
   if (/synology|qnap|truenas|netapp|nimble|diskstation/.test(descr)) return "storage";
   if (/hyper-v server/.test(os)) return "hypervisor";
@@ -77,7 +95,7 @@ const VENDOR_KINDS: [RegExp, DeviceKind][] = [
   [/polycom|yealink|grandstream|snom|avaya|mitel|cisco spa|fanvil|poly\b/, "phone"],
   [/cisco|aruba|juniper|netgear|tp-link|tplink|d-link|mikrotik|ruckus|extreme networks|allied telesis|zyxel|edgecore|brocade|arista|meraki/, "switch"],
   [/espressif|tuya|shelly|sonoff|itead|raspberry pi|hikvision|dahua|axis communications|amcrest|reolink|ring\b|nest labs|google|amazon|sonos|roku|philips lighting|signify|lutron|ecobee|wyze|particle|arduino|texas instruments|silicon labs|nordic semi/, "iot"],
-  [/american power conversion|apc\b|schneider|eaton|cyberpower|vertiv|liebert|tripp lite/, "iot"],
+  [/american power conversion|apc\b|schneider|eaton|cyberpower|vertiv|liebert|tripp lite/, "ups"],
   [/\bdell\b|hewlett|\bhp inc|lenovo|asustek|\bacer\b|micro-star|fujitsu client/, "workstation"],
 ];
 
@@ -140,10 +158,13 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
     const vendor = set.vendor ?? fill.vendor ?? vendorFromMac(mac);
     const merged = { ...fill, ...set, mac, vendor };
     const kind = merged.kind ?? inferKind({ ...merged, unifiKind }) ?? "unknown";
+    // A hidden MAC at a new address, or a type that isn't monitored: never checked, not even once.
+    const watch = await monitoringFor({ mac, kind, monitorOverride: merged.monitorOverride });
     const inserted = await db()
       .insert(devices)
       .values({
         ...merged,
+        ...watch,
         ip,
         kind,
         sources: [source],
@@ -158,6 +179,8 @@ export async function upsertDevice(ip: string, source: DeviceSource, data: { fil
       return upsertDevice(ip, source, data);
     }
     const label = merged.name || merged.hostname?.split(".")[0] || merged.sysName || ip;
+    // Someone hid this MAC: it moving to another address isn't news.
+    if (watch.hidden === "mac") return { id: row.id, created: true };
     await logEvent({ deviceId: row.id, label, type: "new", severity: "info", message: `New device found by ${sourceLabel[source]}: ${ip}${merged.hostname ? ` (${merged.hostname})` : ""}` });
     return { id: row.id, created: true };
   }

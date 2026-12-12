@@ -1,16 +1,17 @@
 /** Server-side pieces shared by the Settings pages. */
-import { and, count, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceSsh, devices, jobs, localUsers, notificationChannels, snmpProfiles, virtualMachines } from "@/db/schema";
+import { deviceSsh, devices, jobs, localUsers, notificationChannels, snmpProfiles, virtualMachines, apiTokens } from "@/db/schema";
 import { Panel, TableWrap, td, th } from "@/components/bits";
 import { HoverRow } from "@/components/interactive";
 import { config } from "@/lib/config";
-import { timeAgo } from "@/lib/format";
+import { bytes, timeAgo } from "@/lib/format";
 import { jobDefs, type JobName } from "@/lib/job-defs";
 import { SECTIONS, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { ouiCount } from "@/lib/oui";
 import { httpsActive, readCertificate } from "@/lib/tls";
 import { readStatus } from "@/lib/updates";
+import { readAgentStatus } from "@/lib/capture/store";
 import { APP_VERSION, compareVersions } from "@/lib/version";
 import { isUnreadable, loadSettings, portalValue, serverTimeZone, settingSource } from "@/lib/settings-store";
 import { Badge } from "@/ui/components";
@@ -135,6 +136,13 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
     readCertificate().catch(() => null),
     db().select({ kind: notificationChannels.kind, enabled: notificationChannels.enabled, ok: notificationChannels.lastOk }).from(notificationChannels),
   ]);
+  const tokenCount = (await db().select({ n: count() }).from(apiTokens))[0]?.n ?? 0;
+  const [watch] = await db()
+    .select({ monitored: sql<number>`count(*) filter (where ${devices.monitored})::int`, byKind: sql<number>`count(*) filter (where ${devices.hidden} = 'kind')::int`, byMac: sql<number>`count(*) filter (where ${devices.hidden} = 'mac')::int` })
+    .from(devices)
+    .where(isNull(devices.mergedIntoId));
+  const skipKinds = config.skipKinds;
+  const agent = await readAgentStatus();
   const certDays = cert ? Math.floor((cert.validTo.getTime() - now) / 86_400_000) : 0;
   const certUntil = cert ? `Valid until ${cert.validTo.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}.` : "";
   const newer = update?.latest && compareVersions(update.latest, APP_VERSION) > 0 ? update.latest : null;
@@ -169,6 +177,11 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
       label: "",
       summary: `DNS: ${dns.length ? dns.join(", ") : "the container's resolver"}. Fallback ports: ${ports.length ? ports.join(", ") : "none (ping only)"}. Vendor list: ${vendors ? `${vendors.toLocaleString("en-US")} IEEE prefixes` : "built-in only"}.`,
     },
+    devices: {
+      tone: "info",
+      label: skipKinds.length ? `${skipKinds.length} type${skipKinds.length === 1 ? "" : "s"} off` : "All types",
+      summary: `${watch?.monitored ?? 0} monitored${watch?.byKind ? ` · ${watch.byKind} hidden by type` : ""}${watch?.byMac ? ` · ${watch.byMac} hidden by MAC` : ""}.`,
+    },
     monitoring: {
       tone: "info",
       label: "",
@@ -181,6 +194,17 @@ export async function sectionStatuses(): Promise<Record<SectionKey, SectionStatu
         : failingChannels
           ? { tone: "bad", label: `${failingChannels} failing`, summary: "A destination couldn't be reached; it's retried automatically." }
           : { tone: "ok", label: `${active.length} destination${active.length === 1 ? "" : "s"}`, summary: `${active.filter((c) => c.kind === "email").length} email, ${active.filter((c) => c.kind === "webhook").length} webhook.` },
+    logs: !config.logs.enabled
+      ? { tone: "off", label: "Off" }
+      : rows.get("logs")?.ok === false
+        ? { tone: "bad", label: "Can't listen", summary: rows.get("logs")?.message ?? undefined }
+        : { tone: "ok", label: "Listening", summary: "Syslog on UDP 514, traps on UDP 162." },
+    capture: !agent.live
+      ? { tone: "off", label: "Service not running", summary: "The capture service isn't part of this install yet, or has stopped." }
+      : rows.get("capture")?.ok === false
+        ? { tone: "bad", label: "Problem", summary: rows.get("capture")?.message ?? undefined }
+        : { tone: "ok", label: `Keeps ${config.capture.keepDays} days`, summary: `${bytes(agent.status?.usedBytes ?? 0)} kept, up to ${bytes(config.capture.maxBytes)}.` },
+    api: tokenCount ? { tone: "ok", label: `${tokenCount} token${tokenCount === 1 ? "" : "s"}`, summary: "Prometheus at /api/metrics; JSON under /api/v1." } : { tone: "off", label: "No tokens" },
     account: admin
       ? { tone: "ok", label: admin.username, summary: `Password last changed ${timeAgo(admin.passwordChangedAt, now)}.` }
       : { tone: "bad", label: "Not created" },

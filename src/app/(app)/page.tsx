@@ -23,18 +23,19 @@ export default async function Dashboard() {
 
   const [counts] = await db()
     .select({
-      total: sql<number>`count(*)::int`,
+      total: sql<number>`count(*) filter (where ${devices.hidden} is null)::int`,
+      hidden: sql<number>`count(*) filter (where ${devices.hidden} is not null)::int`,
       monitored: sql<number>`count(*) filter (where ${devices.monitored})::int`,
       up: sql<number>`count(*) filter (where ${devices.monitored} and ${devices.status} = 'up')::int`,
       down: sql<number>`count(*) filter (where ${devices.monitored} and ${devices.status} = 'down')::int`,
-      newToday: sql<number>`count(*) filter (where ${devices.firstSeenAt} > now() - interval '24 hours')::int`,
+      newToday: sql<number>`count(*) filter (where ${devices.hidden} is null and ${devices.firstSeenAt} > now() - interval '24 hours')::int`,
     })
     .from(devices)
     .where(isNull(devices.mergedIntoId));
   const kinds = await db()
     .select({ kind: devices.kind, n: sql<number>`count(*)::int` })
     .from(devices)
-    .where(isNull(devices.mergedIntoId))
+    .where(and(isNull(devices.mergedIntoId), isNull(devices.hidden)))
     .groupBy(devices.kind)
     .orderBy(desc(sql`count(*)`));
   const downList = await db()
@@ -50,7 +51,7 @@ export default async function Dashboard() {
       up: sql<number>`count(${devices.id}) filter (where ${devices.status} = 'up')::int`,
     })
     .from(subnets)
-    .leftJoin(devices, eq(devices.subnetId, subnets.id))
+    .leftJoin(devices, and(eq(devices.subnetId, subnets.id), isNull(devices.hidden)))
     .groupBy(subnets.id);
   subnetRows.sort((a, b) => ipSortKey(a.s.cidr.split("/")[0]!) - ipSortKey(b.s.cidr.split("/")[0]!));
   const jobRows = new Map((await db().select().from(jobs)).map((j) => [j.name, j]));
@@ -63,7 +64,7 @@ export default async function Dashboard() {
   const netTone = !net ? "info" : net.state === "ok" ? "ok" : net.state === "internet" ? "bad" : "warn";
   const netDetail = !netTargets.length ? "not set up" : !net ? "no recent results" : netOpen ? `for ${outageLength((now - netOpen.startedAt.getTime()) / 1000)}` : net.state === "partial" ? "some checks failing" : "ISP and DNS answering";
 
-  const c = counts ?? { total: 0, monitored: 0, up: 0, down: 0, newToday: 0 };
+  const c = counts ?? { total: 0, hidden: 0, monitored: 0, up: 0, down: 0, newToday: 0 };
   const maxKind = Math.max(1, ...kinds.map((k) => k.n));
   const failing = JOB_NAMES.filter((n) => jobDefs[n].enabled() && jobRows.get(n)?.ok === false);
 
@@ -72,7 +73,7 @@ export default async function Dashboard() {
       <AutoRefresh seconds={30} />
       <PageHead title="Dashboard" intro="Live state of everything the monitor knows about. Refreshes every 30 seconds." />
 
-      {c.total === 0 ? (
+      {c.total + c.hidden === 0 ? (
         <Panel>
           <Empty title="Nothing to monitor yet">
             Add the subnets you want swept on the{" "}
@@ -87,7 +88,7 @@ export default async function Dashboard() {
       <div style={s.grid(150, space.md)}>
         <Stat label="Devices up" value={c.up} detail={`of ${c.monitored} monitored`} tone="ok" icon="up" href="/devices?status=up" />
         <Stat label="Devices down" value={c.down} detail={c.down ? "need attention" : "all clear"} tone={c.down ? "bad" : "ok"} icon="down" href="/devices?status=down" />
-        <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored`} tone="accent" icon="devices" href="/devices" />
+        <Stat label="Known devices" value={c.total} detail={`${c.total - c.monitored} not monitored${c.hidden ? ` · ${c.hidden} hidden` : ""}`} tone="accent" icon="devices" href="/devices" />
         <Stat label="Internet" value={netValue} detail={netDetail} tone={netTone} icon="globe" href="/internet" />
         <Stat label="New in 24 h" value={c.newToday} detail="found by scans and syncs" tone="info" icon="new" href="/events?type=new" />
       </div>

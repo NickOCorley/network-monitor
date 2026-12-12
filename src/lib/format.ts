@@ -79,6 +79,7 @@ export const kindLabels: Record<string, string> = {
   switch: "Switch",
   ap: "Access point",
   storage: "Storage",
+  ups: "UPS",
   printer: "Printer",
   phone: "Phone",
   iot: "IoT / other",

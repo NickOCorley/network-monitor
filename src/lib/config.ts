@@ -3,6 +3,7 @@
  * page (src/lib/settings-store.ts), then the environment variable of the same name, then the default.
  * Only bootstrap values (the database and the session secret) come from outside the portal.
  */
+import { DEVICE_KINDS, type DeviceKind } from "./kinds";
 import { portalValue } from "./settings-store";
 
 const raw = (name: string): string | undefined => portalValue(name) ?? process.env[name];
@@ -39,8 +40,34 @@ export const config = {
   get fdbIntervalMin() {
     return Math.max(5, num("FDB_INTERVAL_MIN", 15));
   },
+  /** Interface alerts on watched ports (src/poller/interface-alerts.ts). 0 turns each one off. */
+  interfaceAlerts: {
+    get utilPct() {
+      return Math.min(100, Math.max(0, num("IF_UTIL_PCT", 80)));
+    },
+    get utilMin() {
+      return Math.max(0, num("IF_UTIL_MIN", 10));
+    },
+    get errorPct() {
+      return Math.max(0, num("IF_ERROR_PCT", 0.1));
+    },
+    get discardPct() {
+      return Math.max(0, num("IF_DISCARD_PCT", 1));
+    },
+  },
+  /** How often devices with backups turned on are backed up (and configuration changes noticed). */
+  get configBackupHours() {
+    return Math.min(168, Math.max(1, num("CONFIG_BACKUP_HOURS", 24)));
+  },
   get downAfterFails() {
     return Math.max(1, num("DOWN_AFTER_FAILS", 2));
+  },
+  /**
+   * Device types that aren't monitored (Settings → Monitored devices). Stored as the types left out,
+   * so a type added in a later version is monitored until someone turns it off.
+   */
+  get skipKinds(): DeviceKind[] {
+    return list("MONITOR_SKIP_KINDS").filter((k): k is DeviceKind => (DEVICE_KINDS as readonly string[]).includes(k));
   },
   updates: {
     get auto() {
@@ -58,6 +85,11 @@ export const config = {
     return Math.max(0, num("AUTO_REMOVE_DAYS", 0));
   },
   /** TCP ports tried when a host ignores ping (Windows Firewall blocks ICMP by default). */
+  /** Ports the certificate scan reads. Empty turns the device scan off. */
+  get tlsScanPorts(): number[] {
+    const v = raw("TLS_SCAN_PORTS") ?? "443, 636, 3389";
+    return [...new Set(v.split(/[,\s]+/).filter(Boolean).map(Number).filter((p) => Number.isInteger(p) && p > 0 && p < 65536))];
+  },
   get tcpProbePorts() {
     // Unlike other settings, an explicitly empty value means "no TCP fallback".
     const v = raw("TCP_PROBE_PORTS") ?? "445,3389,22,443,80";
@@ -82,6 +114,35 @@ export const config = {
   /** Where people open the portal (https://host:port), for links in notifications. Empty = no links. */
   get portalUrl() {
     return str("PORTAL_URL").replace(/\/+$/, "");
+  },
+
+  /** Syslog (UDP 514) and SNMP trap (UDP 162) receivers. */
+  logs: {
+    get enabled() {
+      return bool("LOG_RECEIVER", true);
+    },
+    /** Empty: accept traps with any community. */
+    get trapCommunity() {
+      return str("TRAP_COMMUNITY");
+    },
+    /** The highest syslog level (0–7) that becomes an event; -1 for none. */
+    get eventLevel() {
+      const v = str("LOG_EVENT_LEVEL", "2");
+      return v === "off" ? -1 : Math.min(7, Math.max(0, Number.isInteger(Number(v)) ? Number(v) : 2));
+    },
+    get keepDays() {
+      return Math.max(1, num("LOG_KEEP_DAYS", 14));
+    },
+  },
+
+  /** Packet capture retention (the capture container enforces it). */
+  capture: {
+    get keepDays() {
+      return Math.min(90, Math.max(1, Math.round(num("CAPTURE_KEEP_DAYS", 14))));
+    },
+    get maxBytes() {
+      return Math.max(1, num("CAPTURE_MAX_GB", 50)) * 1e9;
+    },
   },
 
   smtp: {

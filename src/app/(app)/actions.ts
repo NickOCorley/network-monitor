@@ -4,7 +4,7 @@ import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { db } from "@/db";
-import { DEVICE_KINDS, deviceSsh, devices, internetTargets, jobs, localUsers, notificationChannels, snmpProfiles, subnets, virtualMachines, type ChannelFormat, type DeviceKind, type EventType, type NotificationChannel } from "@/db/schema";
+import { DEVICE_KINDS, deviceSsh, devices, hiddenMacs, interfaces, internetTargets, jobs, localUsers, notificationChannels, snmpProfiles, subnets, virtualMachines, type ChannelFormat, type DeviceKind, type EventType, type NotificationChannel } from "@/db/schema";
 import { endSession, forgetEpoch, requireUser, startSession } from "@/lib/auth";
 import { hashPassword, passwordProblem, verifyPassword } from "@/lib/passwords";
 import { readStatus, requestCheck, requestInstall } from "@/lib/updates";
@@ -15,8 +15,11 @@ import { config } from "@/lib/config";
 import { isIPv4, parseCidr } from "@/lib/net";
 import { FIELD_BY_KEY, SETTING_FIELDS, type SettingSection } from "@/lib/settings-fields";
 import { encrypt, saveSettings } from "@/lib/settings-store";
+import { applyMonitoringRules } from "@/lib/monitoring";
 import { deliver, testEvents, verifySmtp } from "@/lib/notify";
-import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, parseRecipients, SEVERITY_OPTIONS, type KindMode } from "@/lib/notify-options";
+import { CHANNEL_TYPE_VALUES, EMAIL_RE, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, parseRecipients, SEVERITY_OPTIONS, TAG_MODE_OPTIONS, type KindMode } from "@/lib/notify-options";
+import { cleanTags } from "@/lib/tags";
+import { canonicalTags } from "@/lib/device-filters";
 import { backupDevice } from "@/lib/ssh";
 import { installCertificate, makeSelfSigned, parseNames } from "@/lib/tls";
 import { fetchComputers } from "@/poller/ad";
@@ -104,9 +107,11 @@ export async function addDevice(_: FormState, fd: FormData): Promise<FormState> 
   const ip = field(fd, "ip");
   const name = field(fd, "name");
   if (!isIPv4(ip)) return { error: "Check the highlighted fields.", fieldErrors: { ip: "Enter an IPv4 address like 10.10.20.15." }, values: echo(fd) };
-  const existing = await db().select({ id: devices.id }).from(devices).where(eq(devices.ip, ip)).limit(1);
+  const existing = await db().select({ id: devices.id, hidden: devices.hidden }).from(devices).where(eq(devices.ip, ip)).limit(1);
+  if (existing[0]?.hidden) return { error: `${ip} is already known, but hidden. Show hidden devices in the Status filter and open it to monitor it.`, fieldErrors: { ip: "Already added, hidden." }, values: echo(fd) };
   if (existing.length) return { error: `${ip} is already being monitored.`, fieldErrors: { ip: "Already added." }, values: echo(fd) };
-  await upsertDevice(ip, "manual", { set: { name: name || null } });
+  // Added by hand to be watched: monitored whatever its type turns out to be.
+  await upsertDevice(ip, "manual", { set: { name: name || null, monitorOverride: true } });
   await requestJob("ping");
   revalidatePath("/devices");
   return { ok: `${name || ip} added. Its first check runs within a minute.` };
@@ -117,19 +122,23 @@ export async function updateDevice(id: number, _: FormState, fd: FormData): Prom
   const kind = field(fd, "kind");
   const profile = field(fd, "snmpProfileId");
   if (kind && kind !== "auto" && !DEVICE_KINDS.includes(kind as DeviceKind)) return { error: "Pick a device type from the list." };
+  const monitor = field(fd, "monitor");
+  if (!(monitor in MONITOR_CHOICES)) return { error: "Pick whether to monitor this device." };
   const profileId = profile && profile !== "auto" ? Number(profile) : null;
   await db()
     .update(devices)
     .set({
       name: field(fd, "name") || null,
       notes: field(fd, "notes"),
-      monitored: fd.get("monitored") === "on",
+      monitorOverride: MONITOR_CHOICES[monitor as keyof typeof MONITOR_CHOICES],
       ...(kind === "auto" || !kind ? { kindLocked: false } : { kind: kind as DeviceKind, kindLocked: true }),
       snmpProfileId: profileId,
       // "Auto-detect" re-runs discovery on the next pass.
       ...(profileId === null ? { snmpTriedAt: null } : {}),
     })
     .where(eq(devices.id, id));
+  await applyMonitoringRules();
+  await requestJob("ping");
   if (profileId === null) await requestJob("snmp-discover");
   revalidatePath(`/devices/${id}`);
   revalidatePath("/devices");
@@ -158,6 +167,88 @@ export async function separateAddress(id: number) {
   await logEvent({ deviceId: id, label: displayName(d), type: "changed", message: `${d.ip} separated from ${parent ? displayName(parent) : "its device"} in the portal` });
   revalidatePath("/devices");
   revalidatePath(`/devices/${d.mergedIntoId}`);
+}
+
+/* ------------------------------ Which devices are monitored ------------------------------ */
+
+/** The device form's Monitoring choices, as the override stored on the device. */
+const MONITOR_CHOICES = { auto: null, always: true, never: false } as const;
+
+function revalidateMonitoring(id?: number) {
+  revalidatePath("/devices");
+  if (id) revalidatePath(`/devices/${id}`);
+  revalidatePath("/settings", "layout");
+  revalidatePath("/map");
+  revalidatePath("/");
+}
+
+/**
+ * Hides a device by its MAC address: it isn't monitored or listed, and stays hidden at whatever
+ * address it turns up at, until someone unhides it.
+ */
+export async function hideDevice(id: number): Promise<FormState> {
+  const user = await requireUser();
+  const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
+  if (!d) return { error: "That device no longer exists." };
+  if (!d.mac) return { error: "This device's MAC address isn't known yet, so it can't be hidden by MAC. Set Monitoring to Never in its settings instead." };
+  await db().insert(hiddenMacs).values({ mac: d.mac, label: displayName(d), hiddenBy: user.username }).onConflictDoNothing();
+  await applyMonitoringRules();
+  await logEvent({ deviceId: id, label: displayName(d), type: "changed", message: `${displayName(d)} (${d.ip}, ${d.mac}) hidden by ${user.username}: not monitored any more` });
+  revalidateMonitoring(id);
+  return { ok: `${displayName(d)} is hidden. It isn't monitored, and stays hidden if it turns up at another address.` };
+}
+
+/** Takes a MAC address off the hidden list. Its devices follow the device-type rule (or their own setting) again. */
+export async function unhideMac(mac: string): Promise<FormState> {
+  const user = await requireUser();
+  const gone = await db().delete(hiddenMacs).where(eq(hiddenMacs.mac, mac)).returning();
+  if (!gone.length) return { error: "That MAC address isn't hidden." };
+  await applyMonitoringRules();
+  const rows = await db().select().from(devices).where(eq(devices.mac, mac));
+  for (const d of rows.filter((r) => !r.mergedIntoId)) {
+    await logEvent({ deviceId: d.id, label: displayName(d), type: "changed", message: `${displayName(d)} (${d.ip}, ${mac}) unhidden by ${user.username}${d.monitored ? "" : `: still not monitored (${d.hidden === "kind" ? "its type isn't monitored" : "monitoring is set to never"})`}` });
+  }
+  await requestJob("ping");
+  revalidateMonitoring(rows[0]?.id);
+  const d = rows.find((r) => !r.mergedIntoId);
+  if (!d) return { ok: `${mac} unhidden.` };
+  return { ok: d.monitored ? `${displayName(d)} unhidden and monitored again.` : `${displayName(d)} unhidden, but still not monitored: ${d.hidden === "kind" ? "its type is turned off in Settings → Monitored devices. Choose Monitor anyway to override that." : "its Monitoring setting is Never."}` };
+}
+
+/** "Monitor anyway" (true), "Never monitor" (false), or back to the device-type rule (null). */
+export async function setMonitorOverride(id: number, value: boolean | null): Promise<FormState> {
+  const user = await requireUser();
+  const d = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0];
+  if (!d) return { error: "That device no longer exists." };
+  await db().update(devices).set({ monitorOverride: value }).where(eq(devices.id, id));
+  await applyMonitoringRules();
+  const after = (await db().select().from(devices).where(eq(devices.id, id)).limit(1))[0]!;
+  if (value === true) await logEvent({ deviceId: id, label: displayName(d), type: "changed", message: `${displayName(d)} (${d.ip}) set to always be monitored by ${user.username}` });
+  await requestJob("ping");
+  revalidateMonitoring(id);
+  if (after.hidden === "mac") return { ok: `Saved, but ${displayName(d)} stays hidden until its MAC address is unhidden.` };
+  return { ok: after.monitored ? `${displayName(d)} is monitored. Its first check runs within a minute.` : after.hidden ? `${displayName(d)} follows the device-type rule again: not monitored, and hidden.` : `${displayName(d)} isn't monitored.` };
+}
+
+/** Saves which device types are monitored (stored as the ones that aren't) and applies it straight away. */
+export async function saveMonitoredKinds(_: FormState, fd: FormData): Promise<FormState> {
+  await requireUser();
+  const ticked = new Set(fd.getAll("kinds").map(String));
+  const skip = DEVICE_KINDS.filter((k) => !ticked.has(k));
+  await saveSettings({ MONITOR_SKIP_KINDS: skip.join(",") });
+  await applyMonitoringRules();
+  await requestJob("ping");
+  revalidateMonitoring();
+  const [c] = await db()
+    .select({ hidden: sql<number>`count(*) filter (where ${devices.hidden} = 'kind')::int`, anyway: sql<number>`count(*) filter (where ${devices.monitorOverride} and ${devices.kind} in (${skip.length ? sql.join(skip.map((k) => sql`${k}`), sql`, `) : sql`null`}))::int` })
+    .from(devices)
+    .where(isNull(devices.mergedIntoId));
+  const hidden = c?.hidden ?? 0;
+  const anyway = c?.anyway ?? 0;
+  if (!skip.length) return { ok: "Saved. Every device type is monitored." };
+  return {
+    ok: `Saved. ${hidden} device${hidden === 1 ? "" : "s"} of the unticked types ${hidden === 1 ? "is" : "are"} now hidden and not monitored${anyway ? `; ${anyway} set to Monitor anyway still ${anyway === 1 ? "is" : "are"}` : ""}.`,
+  };
 }
 
 /** Deletes devices not seen for `days` days (never-seen ones count from when they were added). */
@@ -266,7 +357,7 @@ function validateSetting(key: string, value: string): string | null {
   if (!f || value === "") return null;
   if (f.type === "number") {
     const n = Number(value);
-    if (!Number.isInteger(n)) return "Enter a whole number.";
+    if (f.decimals ? !Number.isFinite(n) : !Number.isInteger(n)) return f.decimals ? "Enter a number." : "Enter a whole number.";
     if (f.min !== undefined && n < f.min) return `At least ${f.min}.`;
     if (f.max !== undefined && n > f.max) return `At most ${f.max}.`;
   }
@@ -276,6 +367,7 @@ function validateSetting(key: string, value: string): string | null {
       if (!IPV4_LIST.test(value) || !value.split(/[,\s]+/).filter(Boolean).every(isIPv4)) return "Enter IPv4 addresses separated by commas.";
       break;
     case "TCP_PROBE_PORTS":
+    case "TLS_SCAN_PORTS":
       if (!value.split(/[,\s]+/).filter(Boolean).every((p) => /^\d+$/.test(p) && Number(p) > 0 && Number(p) < 65536)) return "Enter port numbers (1–65535) separated by commas.";
       break;
     case "AD_URL":
@@ -674,11 +766,16 @@ function readChannel(fd: FormData, existing?: NotificationChannel) {
   const deviceKinds = fd.getAll("deviceKinds").map(String).filter((k): k is DeviceKind => (DEVICE_KINDS as readonly string[]).includes(k));
   if (kindMode !== "all" && !deviceKinds.length) fieldErrors.deviceKinds = kindMode === "only" ? "Pick the device types to send about." : "Pick the device types to leave out.";
 
+  const tagMode = field(fd, "tagMode") as KindMode;
+  if (!TAG_MODE_OPTIONS.some((o) => o.value === tagMode)) fieldErrors.tagMode = "Pick which tags to send about.";
+  const tags = cleanTags(field(fd, "tags").split(","));
+  if (tagMode !== "all" && !tags.length) fieldErrors.tags = tagMode === "only" ? "Enter the tags to send about." : "Enter the tags to leave out.";
+
   // Checkboxes come back as repeated entries: echo them as one comma-separated value.
   const values = { ...echo(fd, ["types", "deviceKinds", "url"]), types: types.join(","), deviceKinds: deviceKinds.join(",") };
   if (Object.keys(fieldErrors).length) return { error: "Check the highlighted fields. Nothing was saved.", fieldErrors, values } as const;
   return {
-    row: { name, kind: kind as "email" | "webhook", recipients, format, types, minSeverity: minSeverity as "info" | "warn" | "bad", groupSec, kindMode, deviceKinds: kindMode === "all" ? [] : deviceKinds, ...(url !== undefined ? { url } : {}) },
+    row: { name, kind: kind as "email" | "webhook", recipients, format, types, minSeverity: minSeverity as "info" | "warn" | "bad", groupSec, kindMode, deviceKinds: kindMode === "all" ? [] : deviceKinds, tagMode, tags: tagMode === "all" ? [] : tags, ...(url !== undefined ? { url } : {}) },
   } as const;
 }
 
@@ -688,16 +785,18 @@ export async function saveNotificationChannel(id: number | null, _: FormState, f
   if (id && !existing) return { error: "That destination was removed." };
   const r = readChannel(fd, existing);
   if ("error" in r) return r;
+  // Spelled the way devices already have them, so the channel reads the same as the device list.
+  const row = { ...r.row, tags: await canonicalTags(r.row.tags) };
 
   if (existing) {
     // A changed URL or address list gets a clean slate: old failures were about the old one.
     await db()
       .update(notificationChannels)
-      .set({ ...r.row, ...(r.row.url || r.row.recipients !== existing.recipients ? { failures: 0, lastError: null, lastOk: null } : {}) })
+      .set({ ...row, ...(row.url || row.recipients !== existing.recipients ? { failures: 0, lastError: null, lastOk: null } : {}) })
       .where(eq(notificationChannels.id, existing.id));
   } else {
     // Starts at the newest event, so the history isn't sent.
-    await db().insert(notificationChannels).values({ ...r.row, lastEventId: await latestEventId() });
+    await db().insert(notificationChannels).values({ ...row, lastEventId: await latestEventId() });
   }
   revalidatePath("/settings", "layout");
   return { ok: existing ? `${r.row.name} saved.` : `${r.row.name} added. New events are sent from now on; use Send test to check it.` };
@@ -731,4 +830,13 @@ export async function testNotificationChannel(id: number): Promise<FormState> {
   } catch (err) {
     return { error: `Test to ${ch.name} failed: ${(err as Error).message}` };
   }
+}
+
+/* ------------------------------ Interface alerts ------------------------------ */
+
+/** Turns alerts on or off for one port; null goes back to automatic (described ports and LAGs). */
+export async function setInterfaceWatch(id: number, watch: boolean | null) {
+  await requireUser();
+  const [row] = await db().update(interfaces).set({ watch }).where(eq(interfaces.id, id)).returning({ deviceId: interfaces.deviceId });
+  if (row) revalidatePath(`/devices/${row.deviceId}`);
 }

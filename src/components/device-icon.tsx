@@ -26,6 +26,8 @@ const PATHS: Record<string, string> = {
   workstation: "M3 4h18v12H3zM8 20h8M12 16v4",
   // Database cylinder.
   storage: "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  // Battery with a charge bolt.
+  ups: "M5 6h13v12H5zM18 10h2v4h-2M12.5 8l-3 4.5h3.5l-3 4",
   printer: "M6 9V3h12v6M6 18H4v-7h16v7h-2M6 14h12v7H6zM16.5 12.5h.01",
   // Desk phone: handset over a keypad.
   phone: "M4 9.5C4 6 7.6 4 12 4s8 2 8 5.5l-3 1-1.5-2.5h-7L7 10.5zM6 13h12l1 7H5zM9.5 15.5h.01M12 15.5h.01M14.5 15.5h.01M9.5 17.75h.01M12 17.75h.01M14.5 17.75h.01",

@@ -16,14 +16,13 @@ export type AdComputer = {
   lastLogonAt: Date | null;
 };
 
-function client(): Client {
-  const url = config.ad.url;
+function client(url = config.ad.url, verifyTls = config.ad.verifyTls, timeout = 15000): Client {
   return new Client({
     url,
-    timeout: 15000,
-    connectTimeout: 8000,
+    timeout,
+    connectTimeout: Math.min(8000, timeout),
     // ldapts switches to TLS whenever tlsOptions is set, even for ldap:// URLs, so only pass it for ldaps://.
-    ...(/^ldaps:/i.test(url) ? { tlsOptions: { rejectUnauthorized: config.ad.verifyTls } } : {}),
+    ...(/^ldaps:/i.test(url) ? { tlsOptions: { rejectUnauthorized: verifyTls } } : {}),
   });
 }
 
@@ -48,10 +47,9 @@ function bindName(user: string): string {
 }
 
 /** Turns the usual LDAP failures into something actionable. */
-function explain(err: unknown): Error {
+function explain(err: unknown, url = config.ad.url): Error {
   const e = err as Error & { code?: number | string };
   const msg = e?.message ?? String(err);
-  const url = config.ad.url;
   if (/before secure TLS connection was established|ECONNRESET/i.test(msg) && /^ldaps:/i.test(url))
     return new Error("The domain controller closed the TLS connection. LDAPS needs a certificate on the DC (from AD Certificate Services or another CA). Use ldap://<dc>:389 instead, or install one.");
   if (/self[- ]signed|unable to verify|certificate|altnames/i.test(msg))
@@ -141,6 +139,44 @@ export async function verifyDomainUser(username: string, password: string): Prom
     const entry = searchEntries[0];
     if (!entry) return null;
     return first(entry.displayName) ?? first(entry.sAMAccountName) ?? sam;
+  } finally {
+    await c.unbind().catch(() => {});
+  }
+}
+
+/**
+ * A service check on one domain controller: binds with the directory account from Settings →
+ * Active Directory (anonymously when there is none) and reads the root DSE, which every DC answers.
+ * Returns the DC's own name.
+ */
+export async function checkDomainController(url: string, verifyTls: boolean, timeout = 10000): Promise<string> {
+  const c = client(url, verifyTls, timeout);
+  try {
+    if (config.ad.bindUser && config.ad.bindPassword) await c.bind(bindName(config.ad.bindUser), config.ad.bindPassword);
+    const { searchEntries } = await c.search("", { scope: "base", filter: "(objectClass=*)", attributes: ["dnsHostName"] });
+    const name = first(searchEntries[0]?.dnsHostName);
+    return `${name ?? new URL(url).hostname}${config.ad.bindUser ? "" : " (anonymous: no directory account to test a bind with)"}`;
+  } catch (err) {
+    throw explain(err, url);
+  } finally {
+    await c.unbind().catch(() => {});
+  }
+}
+
+/** Every domain controller in the directory (computer accounts with SERVER_TRUST_ACCOUNT), by DNS name. */
+export async function fetchDomainControllers(): Promise<string[]> {
+  if (!config.ad.configured) throw new Error("Active Directory is not configured");
+  const c = client();
+  try {
+    await c.bind(bindName(config.ad.bindUser), config.ad.bindPassword);
+    const { searchEntries } = await c.search(config.ad.baseDn, {
+      scope: "sub",
+      filter: "(&(objectCategory=computer)(userAccountControl:1.2.840.113556.1.4.803:=8192))",
+      attributes: ["dNSHostName", "cn"],
+    });
+    return searchEntries.map((e) => (first(e.dNSHostName) ?? first(e.cn) ?? "").toLowerCase()).filter(Boolean);
+  } catch (err) {
+    throw explain(err);
   } finally {
     await c.unbind().catch(() => {});
   }

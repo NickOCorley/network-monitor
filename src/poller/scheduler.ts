@@ -14,6 +14,10 @@ import { hypervAll } from "./hyperv";
 import { logEvent } from "./inventory";
 import { notifyAll } from "./notify";
 import { adSync, configBackupAll, identifyDevices, ouiUpdate, pingAll, prune, scanDueSubnets, snmpDiscover, snmpPoll, snmpTables, unifiSync } from "./jobs";
+import { serviceChecksAll } from "./services";
+import { scanCertificates } from "./certificates";
+import { logReceiverJob } from "./logs";
+import { captureJob } from "./capture";
 
 /** `manual` is true when the run came from "Run now" in the portal. */
 const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | null>> = {
@@ -29,6 +33,10 @@ const runners: Record<JobName, (opts: { manual: boolean }) => Promise<string | n
   ad: adSync,
   hyperv: hypervAll,
   "config-backup": configBackupAll,
+  services: serviceChecksAll,
+  certificates: scanCertificates,
+  logs: logReceiverJob,
+  capture: captureJob,
   notify: notifyAll,
   updates: updatesJob,
   prune,

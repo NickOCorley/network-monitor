@@ -6,7 +6,7 @@ import { Button } from "@/components/interactive";
 import type { ChannelFormat, EventType } from "@/db/schema";
 import { kindLabels } from "@/lib/format";
 import { DEVICE_KINDS, type DeviceKind } from "@/lib/kinds";
-import { CHANNEL_TYPES, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, SEVERITY_OPTIONS, type KindMode } from "@/lib/notify-options";
+import { CHANNEL_TYPES, FORMAT_OPTIONS, GROUP_OPTIONS, KIND_MODE_OPTIONS, SEVERITY_OPTIONS, TAG_MODE_OPTIONS, type KindMode } from "@/lib/notify-options";
 import { Modal, useConfirm } from "@/ui/dialog";
 import { Checkbox, Field, FormGrid, Input } from "@/ui/form";
 import { Notice } from "@/ui/notice";
@@ -30,6 +30,8 @@ export type ChannelView = {
   groupSec: number;
   kindMode: KindMode;
   deviceKinds: DeviceKind[];
+  tagMode: KindMode;
+  tags: string[];
   enabled: boolean;
 };
 
@@ -38,7 +40,7 @@ const kindOptions = [
   { value: "webhook", label: "Webhook (Teams, Slack, ntfy…)" },
 ];
 
-const DEFAULT_TYPES: EventType[] = ["down", "up", "health", "job"];
+const DEFAULT_TYPES: EventType[] = ["down", "up", "health", "interface", "service", "certificate", "address", "job"];
 /** New destinations leave out devices that come and go as people do: workstations and phones. */
 const DEFAULT_EXCLUDED: DeviceKind[] = ["workstation", "phone"];
 
@@ -51,6 +53,7 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
   const [kind, setKind] = useState<string>(channel?.kind ?? v.kind ?? "email");
   const [format, setFormat] = useState<string>(channel?.format ?? v.format ?? "teams");
   const [kindMode, setKindMode] = useState<KindMode>(channel?.kindMode ?? "except");
+  const [tagMode, setTagMode] = useState<KindMode>(channel?.tagMode ?? "all");
 
   useEffect(() => {
     if (!state?.ok) return;
@@ -61,6 +64,7 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
       setKind("email");
       setFormat("teams");
       setKindMode("except");
+      setTagMode("all");
     }
   }, [state, toast, onDone]);
 
@@ -162,6 +166,16 @@ export function ChannelForm({ channel, onDone }: { channel?: ChannelView; onDone
             </div>
             {err.deviceKinds ? <p style={{ fontSize: "0.875rem", color: color.bad, fontWeight: 550, margin: "4px 0 0" }}>{err.deviceKinds}</p> : null}
           </div>
+          <FormGrid min={220}>
+            <Field label="Device tags" htmlFor={id("tagMode")} hint="Tags are set on each device's page, or for many at once on the Devices page." error={err.tagMode}>
+              <Select id={id("tagMode")} name="tagMode" label="Device tags" value={tagMode} onChange={(x) => setTagMode(x as KindMode)} options={TAG_MODE_OPTIONS} invalid={!!err.tagMode} />
+            </Field>
+            <div style={tagMode === "all" ? { display: "none" } : undefined}>
+              <Field label="Tags" htmlFor={id("tags")} hint="Separate with commas. A device with any of them counts." error={err.tags}>
+                <Input id={id("tags")} name="tags" defaultValue={v.tags ?? channel?.tags.join(", ") ?? ""} placeholder="Critical, Building A" autoComplete="off" invalid={!!err.tags} />
+              </Field>
+            </div>
+          </FormGrid>
         </fieldset>
 
         <FormGrid min={220}>

@@ -15,3 +15,13 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## UI rules for this project
+
+- **Scrollbars follow the site's theme, everywhere.** Never leave a browser-default scrollbar. The
+  root layout sets `scrollbarColor` on `<html>`, and it's inherited, so the colors are covered. The
+  width isn't inherited: anything you make scrollable (`overflow`, `overflowX` or `overflowY` set to
+  `auto` or `scroll`) also spreads `scrollArea` from `src/components/scroll.ts`. A custom scrollbar
+  uses the `scrollbarThumb` / `scrollbarThumbActive` colors from that file, not hard-coded ones.
+  Hiding the bar (`scrollbarWidth: "none"`) is only for rows of tabs you swipe, like the section tabs
+  under the header. Check new scroll areas in both the light and dark themes.

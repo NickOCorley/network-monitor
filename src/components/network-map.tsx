@@ -68,7 +68,7 @@ function layout(roots: MapNode[]) {
 
   const boxes: Box[] = [];
   const edges: string[] = [];
-  /** The line from a parent down to the child on the way to the gateway, drawn on top in the accent color. */
+  /** Links between network gear (the backbone), drawn on top in the accent color. */
   const pathEdges: string[] = [];
   const place = (n: MapNode, x: number, y: number) => {
     const sz = sizes.get(n) ?? { w: NODE_W, h: NODE_H, rowW: 0 };
@@ -81,8 +81,8 @@ function layout(roots: MapNode[]) {
     const top = y + NODE_H + V_GAP;
     let cx = x + (sz.w - sz.rowW) / 2;
     const drops: number[] = [];
-    // Where the path to the gateway leaves the bus.
-    let pathX: number | null = null;
+    // Where backbone links leave the bus.
+    const pathXs: number[] = [];
     if (leaves.length) {
       const spine = cx + 6;
       leaves.forEach((l, i) => {
@@ -90,7 +90,7 @@ function layout(roots: MapNode[]) {
         boxes.push({ node: l, x: cx + INDENT, y: ly, w: NODE_W, h: LEAF_H, leaf: true });
         edges.push(`M${spine} ${ly + LEAF_H / 2}H${cx + INDENT}`);
         if (l.path) {
-          pathX = spine;
+          pathXs.push(spine);
           pathEdges.push(`M${spine} ${busY}V${ly + LEAF_H / 2}H${cx + INDENT}`);
         }
       });
@@ -103,7 +103,7 @@ function layout(roots: MapNode[]) {
       const bx = cx + bs.w / 2;
       edges.push(`M${bx} ${busY}V${top}`);
       if (b.path) {
-        pathX = bx;
+        pathXs.push(bx);
         pathEdges.push(`M${bx} ${busY}V${top}`);
       }
       drops.push(bx);
@@ -114,7 +114,7 @@ function layout(roots: MapNode[]) {
     const lo = Math.min(px, ...drops);
     const hi = Math.max(px, ...drops);
     if (hi > lo) edges.push(`M${lo} ${busY}H${hi}`);
-    if (pathX !== null) pathEdges.push(`M${px} ${y + NODE_H}V${busY}H${pathX}`);
+    if (pathXs.length) pathEdges.push(`M${px} ${y + NODE_H}V${busY}M${Math.min(px, ...pathXs)} ${busY}H${Math.max(px, ...pathXs)}`);
   };
 
   let x = PAD;
@@ -444,7 +444,7 @@ function Outline({ nodes, query, depth = 0 }: { nodes: MapNode[]; query: string;
   );
 }
 
-export function MapLegend({ gatewayPath = false }: { gatewayPath?: boolean }) {
+export function MapLegend({ backbone = false }: { backbone?: boolean }) {
   return (
     <div style={{ ...s.row(space.md), ...s.small, fontSize: "0.82rem" }}>
       {(Object.keys(STATUS) as MapStatus[]).map((k) => (
@@ -453,10 +453,10 @@ export function MapLegend({ gatewayPath = false }: { gatewayPath?: boolean }) {
           {STATUS[k].label}
         </span>
       ))}
-      {gatewayPath ? (
+      {backbone ? (
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
           <span aria-hidden="true" style={{ width: 18, height: 3, borderRadius: 2, background: color.accent }} />
-          Path to the gateway
+          Links between switches and APs
         </span>
       ) : null}
     </div>

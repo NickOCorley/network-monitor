@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { themeChoice } from "@/lib/theme-choice";
-import { color, colorScheme, dark, font, gradient, light } from "@/ui/theme";
+import { color, font, gradient, themes, themeVars } from "@/ui/theme";
 import { ToastProvider } from "@/ui/toast";
+import { scrollbarColor } from "@/components/scroll";
 
 export const metadata: Metadata = {
   title: { default: "Slice Network Monitor", template: "%s · Slice Network Monitor" },
@@ -10,18 +11,17 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export const viewport: Viewport = {
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: light.subtle },
-    { media: "(prefers-color-scheme: dark)", color: dark.subtle },
-  ],
-};
+/** The browser's own chrome (mobile address bar) takes the page color of the chosen theme. */
+export async function generateViewport(): Promise<Viewport> {
+  return { themeColor: themes[await themeChoice()].palette.subtle };
+}
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  // Every color token is light-dark(); this picks the side. "system" follows the OS setting.
-  const scheme = colorScheme[await themeChoice()];
+  // Every color token reads a custom property set here, so the server HTML is already in the chosen
+  // theme; `color-scheme` makes the browser's own widgets (date pickers, autofill) match it.
+  const theme = await themeChoice();
   return (
-    <html lang="en" style={{ colorScheme: scheme, background: color.subtle }}>
+    <html lang="en" style={{ ...(themeVars(theme) as CSSProperties), colorScheme: themes[theme].scheme, background: color.subtle, scrollbarColor }}>
       <body
         style={{
           margin: 0,

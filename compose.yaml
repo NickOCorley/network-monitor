@@ -9,7 +9,9 @@
 # The portal serves HTTPS with a self-signed certificate (browsers warn until you install your own under
 # Settings → HTTPS certificate); http:// addresses are redirected to https:// on the same port.
 #
-# Data lives in the "pgdata" volume, and the HTTPS certificate in "tls"; both survive rebuilds and restarts.
+# Data lives in the "pgdata" volume, the HTTPS certificate in "tls", and packet captures in "captures";
+# all survive rebuilds and restarts. The "capture" service records packets (Captures page) on the host's
+# network; it uses the image "web" builds, so build with "docker compose up -d --build".
 
 services:
   db:
@@ -33,6 +35,9 @@ services:
     image: network-monitor:latest
     ports:
       - "${PORT:-8080}:8080"
+      # Syslog and SNMP traps from devices (Settings → Syslog and traps). Docker keeps the sender's address.
+      - "${SYSLOG_PORT:-514}:514/udp"
+      - "${TRAP_PORT:-162}:162/udp"
     env_file:
       - path: .env
         required: true
@@ -42,6 +47,8 @@ services:
       PORT: "8080"
     volumes:
       - tls:/app/tls
+      # Packet captures, written by the capture service below; the portal reads them.
+      - captures:/captures
     depends_on:
       db:
         condition: service_healthy
@@ -59,6 +66,26 @@ services:
         max-size: "10m"
         max-file: "3"
 
+  # Packet capture (Captures page): dumpcap on the server's own network, so it sees the server's real
+  # interfaces. It only records: the portal tells it what through control.json in the shared volume.
+  capture:
+    image: network-monitor:latest
+    pull_policy: never
+    command: ["node", "capture.mjs"]
+    network_mode: host
+    cap_add: [NET_RAW, NET_ADMIN]
+    volumes:
+      - captures:/captures
+    depends_on:
+      - web
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   pgdata:
   tls:
+  captures:

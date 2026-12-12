@@ -10,6 +10,7 @@ import { displayName } from "@/poller/inventory";
 import { Badge, buttonStyle } from "@/ui/components";
 import { color, font, radius, s, space } from "@/ui/theme";
 import { JobsTable } from "../shared";
+import { scrollArea } from "@/components/scroll";
 
 export const metadata: Metadata = { title: "Hyper-V hosts · Settings" };
 
@@ -26,6 +27,7 @@ const codeBlock: CSSProperties = {
   background: color.sunken,
   borderRadius: radius.sm,
   overflowX: "auto",
+  ...scrollArea,
   whiteSpace: "pre",
   color: color.ink,
 };

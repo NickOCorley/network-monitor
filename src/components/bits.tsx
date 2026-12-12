@@ -5,6 +5,7 @@ import { sourceLabels } from "@/lib/format";
 import { Container } from "@/ui/components";
 import { HoverLink, LiftCard, PulseDot } from "./interactive";
 import { color, font, mix, radius, s, shadow, space } from "@/ui/theme";
+import { scrollArea } from "./scroll";
 
 /** Page wrapper: wide container with consistent top/bottom padding. */
 export function Page({ children }: { children: ReactNode }) {
@@ -58,8 +59,9 @@ const statusStyle: Record<DeviceStatus, { fg: string; bg: string; label: string 
 };
 
 /** Status is never color alone: dot + word. */
-export function StatusPill({ status, paused }: { status: DeviceStatus; paused?: boolean }) {
-  const st = paused ? { fg: color.muted, bg: color.sunken, label: "Paused" } : statusStyle[status];
+export function StatusPill({ status, paused, hidden }: { status: DeviceStatus; paused?: boolean; /** Hidden devices aren't monitored either; this says why it isn't checked. */ hidden?: boolean }) {
+  if (hidden) paused = true;
+  const st = paused ? { fg: color.muted, bg: color.sunken, label: hidden ? "Hidden" : "Paused" } : statusStyle[status];
   return (
     <span
       style={{
@@ -149,7 +151,7 @@ export function Stat({ label, value, detail, tone, href, icon }: { label: string
 export function TableWrap({ children }: { children: ReactNode }) {
   return (
     // position: relative keeps visually hidden (absolute) header labels inside the scroll area on phones.
-    <div style={{ position: "relative", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+    <div style={{ position: "relative", overflowX: "auto", ...scrollArea, WebkitOverflowScrolling: "touch" }}>
       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.92rem" }}>{children}</table>
     </div>
   );

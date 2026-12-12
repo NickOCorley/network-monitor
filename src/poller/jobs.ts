@@ -4,11 +4,12 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { deviceMetrics, deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, metricSamples, pingSamples, snmpProfiles, subnets, type Device, type DeviceKind, type MetricStatus, type Subnet } from "@/db/schema";
+import { deviceMetrics, deviceSsh, devices, events, fdbEntries, internetOutages, internetSamples, interfaceSamples, interfaces, metricSamples, pingSamples, serviceSamples, snmpProfiles, subnets, type Device, type DeviceKind, type MetricStatus, type Subnet } from "@/db/schema";
 import { config } from "@/lib/config";
 import { cidrHosts, mapLimit, parseCidr, vendorFromMac } from "@/lib/net";
 import { updateOui } from "@/lib/oui";
 import { backupDevice } from "@/lib/ssh";
+import { applyMonitoringRules } from "@/lib/monitoring";
 import { fetchComputers } from "./ad";
 import { readArpTable } from "./arp";
 import { forwardLookup, reverseLookup } from "./dns";
@@ -17,16 +18,25 @@ import { nbstat } from "./netbios";
 import { probe } from "./probe";
 import { getArp, getFdb, getInterfaces, getSystem, getOwnAddresses } from "./snmp";
 import { ALERT_GROUPS, collectHealth, type Reading } from "./health";
+import { interfaceAlerts } from "./interface-alerts";
+import { pruneAddressHistory, recordSightings, type Sighting } from "./addresses";
+import { pruneOutages, syncDeviceOutages } from "./outages";
+import { pruneLogs } from "./logs";
 import { fetchUnifi } from "./unifi";
 
 const minutes = (n: number) => n * 60_000;
 const ago = (ms: number) => new Date(Date.now() - ms);
+/** Discovery skips only devices a person hid by MAC; types that aren't monitored are still discovered. */
+const notHiddenByMac = sql`${devices.hidden} is distinct from 'mac'`;
 
 /* ------------------------------------------------------------------ */
 /* Ping                                                                 */
 /* ------------------------------------------------------------------ */
 
 export async function pingAll(): Promise<string> {
+  // Types turned on or off in Settings, overrides, hidden MACs and newly identified devices take
+  // effect here at the latest.
+  await applyMonitoringRules();
   // Merged addresses are covered by their device.
   const list = await db().select().from(devices).where(and(eq(devices.monitored, true), isNull(devices.mergedIntoId)));
   const now = new Date();
@@ -69,6 +79,7 @@ export async function pingAll(): Promise<string> {
       .insert(pingSamples)
       .values(results.map(({ d, r }) => ({ deviceId: d.id, at: now, latencyMs: r.up ? r.latencyMs : null })));
   }
+  await syncDeviceOutages();
   return `${list.length} checked · ${up} up · ${down} down`;
 }
 
@@ -84,16 +95,25 @@ export async function scanSubnet(subnet: Subnet): Promise<string> {
   const now = new Date();
 
   const alive = (await mapLimit(hosts, config.scanConcurrency, async (ip) => ({ ip, r: await probe(ip) }))).filter((x) => x.r.up);
+  // MACs the sweep just put in the ARP table: a hidden MAC at a new address is known as hidden from the start.
+  const arp = await readArpTable();
   let added = 0;
   await mapLimit(alive, 16, async ({ ip, r }) => {
     const hostname = await reverseLookup(ip);
-    const { created } = await upsertDevice(ip, "scan", { fill: { hostname }, up: true, latencyMs: r.latencyMs });
+    const { created } = await upsertDevice(ip, "scan", { fill: { hostname, mac: arp.get(ip) }, up: true, latencyMs: r.latencyMs });
     if (created) added++;
-    else await db().update(devices).set({ lastSeenAt: now }).where(eq(devices.ip, ip));
+    // Devices that aren't monitored aren't pinged, so the sweep is what keeps them "up" (and so
+    // still tried by identification and SNMP discovery). Monitored ones are the ping job's.
+    else
+      await db()
+        .update(devices)
+        .set({ lastSeenAt: now, status: sql`case when ${devices.monitored} then ${devices.status} else 'up' end` })
+        .where(eq(devices.ip, ip));
   });
 
   // Learn MACs (and so vendors and device types) for what answered.
   if (alive.length) await identifyDevices(alive.map((a) => a.ip)).catch((err) => console.error("[poller] identify after scan:", err));
+  await applyMonitoringRules();
 
   const ms = Date.now() - started;
   await db()
@@ -135,6 +155,8 @@ export async function scanDueSubnets(): Promise<string | null> {
  */
 export async function identifyDevices(ips?: string[]): Promise<string> {
   const arp = await readArpTable();
+  await recordSightings("local", [...arp].map(([ip, mac]) => ({ ip, mac })));
+  const netbios: Sighting[] = [];
   const rows = await db()
     .select()
     .from(devices)
@@ -149,6 +171,7 @@ export async function identifyDevices(ips?: string[]): Promise<string> {
     let mac = d.mac ?? arp.get(d.ip) ?? null;
     const nb = config.netbiosLookup && (!mac || !d.hostname) ? await nbstat(d.ip, 1000) : null;
     mac = mac ?? nb?.mac ?? null;
+    if (nb?.mac) netbios.push({ ip: d.ip, mac: nb.mac });
     const hostname = d.hostname ? undefined : (nb?.name?.toLowerCase() ?? undefined);
     await upsertDevice(d.ip, "scan", { fill: { mac, hostname }, addSource: false });
     const [after] = await db().select({ mac: devices.mac, vendor: devices.vendor, hostname: devices.hostname, kind: devices.kind }).from(devices).where(eq(devices.id, d.id));
@@ -158,6 +181,9 @@ export async function identifyDevices(ips?: string[]): Promise<string> {
     if (!d.vendor && after.vendor) vendors++;
     if (d.kind === "unknown" && after.kind !== "unknown") kinds++;
   });
+  await recordSightings("netbios", netbios);
+  // A new MAC can match a hidden one, a new type can be one that's (not) monitored.
+  await applyMonitoringRules();
   return `${candidates.length} checked · ${macs} MACs found · ${names} names from NetBIOS · ${vendors} vendors · ${kinds} device types guessed`;
 }
 
@@ -193,10 +219,12 @@ export async function snmpDiscover({ retryAll = false }: { retryAll?: boolean } 
     // Restarted since the last try (uptime from UniFi or an earlier poll): often how a new SNMP setting is applied.
     and(isNotNull(devices.uptimeSec), sql`${devices.snmpTriedAt} < now() - make_interval(secs => ${devices.uptimeSec})`),
   );
+  // Devices whose type isn't monitored are tried too: SNMP is often what shows a device is a switch
+  // or a server. Only MACs a person hid are left alone.
   const candidates = await db()
     .select()
     .from(devices)
-    .where(and(isNull(devices.snmpProfileId), isNull(devices.mergedIntoId), eq(devices.status, "up"), retryAll ? undefined : due));
+    .where(and(isNull(devices.snmpProfileId), isNull(devices.mergedIntoId), eq(devices.status, "up"), notHiddenByMac, retryAll ? undefined : due));
 
   let found = 0;
   await mapLimit(candidates, 16, async (d) => {
@@ -224,16 +252,18 @@ export async function snmpDiscover({ retryAll = false }: { retryAll?: boolean } 
         };
     await db().update(devices).set({ snmpTriedAt: new Date(), ...note }).where(eq(devices.id, d.id));
   });
+  // What SNMP said may make a device a type that's monitored (or not).
+  if (found) await applyMonitoringRules();
   return `${candidates.length} tried · ${found} answered${retryAll ? " (retried every device)" : ""}`;
 }
 
-/** System info + interface counters for every SNMP device. Computes bits/second from counter deltas. */
+/** System info + interface counters for every monitored SNMP device. Computes bits/second from counter deltas. */
 export async function snmpPoll(): Promise<string> {
   const rows = await db()
     .select({ d: devices, p: snmpProfiles })
     .from(devices)
     .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
-    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId)));
+    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId), eq(devices.monitored, true)));
 
   let ok = 0;
   let failed = 0;
@@ -318,10 +348,18 @@ async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
       outOctets: r.outOctets,
       inErrors: r.inErrors,
       outErrors: r.outErrors,
+      inDiscards: r.inDiscards,
+      outDiscards: r.outDiscards,
+      inPkts: r.inPkts,
+      outPkts: r.outPkts,
+      lastChange: r.lastChange,
+      duplex: r.duplex,
       inBps: rate(r.inOctets, old?.inOctets),
       outBps: rate(r.outOctets, old?.outOctets),
       polledAt: now,
     };
+    const alerts = interfaceAlerts(old, values, now);
+    Object.assign(values, alerts.state);
     let id: number;
     if (old) {
       await db().update(interfaces).set(values).where(eq(interfaces.id, old.id));
@@ -335,6 +373,7 @@ async function pollInterfaces(d: Device, p: typeof snmpProfiles.$inferSelect) {
       id = ins[0]!.id;
     }
     if (values.inBps !== null || values.outBps !== null) samples.push({ interfaceId: id, at: now, inBps: values.inBps, outBps: values.outBps });
+    for (const e of alerts.events) await logEvent({ deviceId: d.id, label: displayName(d), type: "interface", severity: e.severity, message: e.message, href: `/devices/${d.id}?if=${id}#traffic` });
   }
   // Interfaces that disappeared (removed module, deleted VLAN interface).
   if (prev.size) await db().delete(interfaces).where(inArray(interfaces.id, [...prev.values()].map((i) => i.id)));
@@ -345,6 +384,13 @@ const STATUS_WORDS: Record<MetricStatus, string> = { ok: "back to normal", warn:
 
 /** Words for an event about one reading: "Disk 5 (WD Elements 25A2): health is Abnormal". */
 function describeReading(r: Reading): string {
+  // UPS and printer readings carry their own words ("On battery", "Paper jam"); levels say what's left.
+  if (r.group === "ups" || r.group === "printer" || r.group === "supply") {
+    const v = r.value === null ? "" : r.unit === "%" ? `${Math.round(r.value)}%${r.group === "supply" ? (r.detail === "waste" ? " full" : " left") : ""}` : r.unit === "min" ? `${Math.round(r.value)} min` : "";
+    const what = r.group === "ups" ? `UPS ${r.label.toLowerCase()}` : r.label;
+    const words = r.key === "ups:alarms" ? (r.status === "ok" ? "cleared" : r.statusText) : r.unit ? v : r.statusText;
+    return `${what}: ${words || STATUS_WORDS[r.status]}${r.status === "ok" && r.unit ? " (back to normal)" : ""}`;
+  }
   const what = r.group === "temperature" ? `${r.label} temperature` : r.label;
   const sub = r.group === "disk" && r.detail ? ` (${r.detail.split(" · ")[0]})` : "";
   const reasons: string[] = [];
@@ -403,13 +449,16 @@ async function pollHealth(d: Device, p: typeof snmpProfiles.$inferSelect) {
   if (samples.length) await db().insert(metricSamples).values(samples);
 }
 
-/** Forwarding tables (which MAC is on which switch port) and ARP tables (IP → MAC). */
+/**
+ * Forwarding tables (which MAC is on which switch port) and ARP tables (IP → MAC). This is discovery,
+ * so it reads unmonitored switches and routers too, but not MACs a person hid.
+ */
 export async function snmpTables(): Promise<string> {
   const rows = await db()
     .select({ d: devices, p: snmpProfiles })
     .from(devices)
     .innerJoin(snmpProfiles, eq(devices.snmpProfileId, snmpProfiles.id))
-    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId)));
+    .where(and(ne(devices.status, "down"), isNull(devices.mergedIntoId), notHiddenByMac));
 
   let macs = 0;
   let arpFilled = 0;
@@ -417,6 +466,7 @@ export async function snmpTables(): Promise<string> {
     // ARP: fill in MACs for devices on other subnets (the monitor can only ARP its own).
     try {
       const arp = await getArp(d.ip, p);
+      await recordSightings(`arp:${d.id}`, arp);
       for (const a of arp) {
         const res = await db()
           .update(devices)
@@ -447,6 +497,7 @@ export async function snmpTables(): Promise<string> {
     }
   }
   await fillVendors();
+  await applyMonitoringRules();
   const located = await locateFromFdb();
   return `${rows.length} devices · ${macs} MACs learned · ${arpFilled} MACs filled from ARP · ${located} devices located`;
 }
@@ -524,6 +575,8 @@ export async function unifiSync(): Promise<string> {
     if (r.created) created++;
   }
 
+  await recordSightings("unifi", clients.map((c) => ({ ip: c.ip ?? "", mac: c.mac })));
+
   // Clients enrich devices we already know about (MAC, name, which AP / switch port).
   const known = await db().select({ id: devices.id, ip: devices.ip, mac: devices.mac }).from(devices);
   const byIp = new Map(known.map((d) => [d.ip, d]));
@@ -542,6 +595,7 @@ export async function unifiSync(): Promise<string> {
     });
     enriched++;
   }
+  await applyMonitoringRules();
   return `${uDevices.length} UniFi devices (${created} new) · ${clients.length} clients · ${enriched} matched to known devices`;
 }
 
@@ -592,6 +646,7 @@ export async function adSync(): Promise<string> {
     await logEvent({ deviceId: d.id, label: displayName(d), type: "changed", severity: "warn", message: `${displayName(d)} is no longer in Active Directory` });
   }
 
+  await applyMonitoringRules();
   return `${computers.length} computers · ${resolved} resolved in DNS · ${created} new · ${stale} stale skipped · ${gone.length} removed`;
 }
 
@@ -605,6 +660,10 @@ export async function prune(): Promise<string> {
   await db().delete(interfaceSamples).where(lt(interfaceSamples.at, keep));
   await db().delete(metricSamples).where(lt(metricSamples.at, keep));
   await db().delete(internetSamples).where(lt(internetSamples.at, keep));
+  await db().delete(serviceSamples).where(lt(serviceSamples.at, keep));
+  await pruneAddressHistory();
+  await pruneOutages();
+  await pruneLogs();
   await db().delete(internetOutages).where(lt(internetOutages.startedAt, ago(365 * 24 * 60 * 60_000)));
   await db()
     .delete(events)

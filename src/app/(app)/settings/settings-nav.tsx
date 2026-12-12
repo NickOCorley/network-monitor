@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { HoverLink } from "@/components/interactive";
 import { color, mix, radius, s, space } from "@/ui/theme";
 import { SETTINGS_NAV, type SectionKey, type SectionStatus, type StatusTone } from "./sections";
+import { scrollArea } from "@/components/scroll";
 
 const dotColor: Record<StatusTone, string> = { ok: color.ok, bad: color.bad, off: color.faint, info: color.accentStrong };
 
@@ -21,7 +22,7 @@ export function SettingsNav({ variant, statuses }: { variant: "side" | "strip"; 
   if (variant === "strip") {
     const items = SETTINGS_NAV.flatMap((g) => g.items);
     return (
-      <nav aria-label="Settings sections" style={{ position: "relative", overflowX: "auto", WebkitOverflowScrolling: "touch", margin: "0 -4px", padding: 4 }}>
+      <nav aria-label="Settings sections" style={{ position: "relative", overflowX: "auto", ...scrollArea, WebkitOverflowScrolling: "touch", margin: "0 -4px", padding: 4 }}>
         <div style={{ ...s.row(space.xs), flexWrap: "nowrap" }}>
           {items.map((n) => {
             const on = active(n.href, pathname);

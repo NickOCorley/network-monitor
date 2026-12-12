@@ -17,7 +17,7 @@ const VIEWS = [
   {
     value: "physical",
     label: "Physical",
-    hint: "How things are wired: each device sits under the switch port or AP where its MAC address is seen. Devices sharing one port sit behind the AP, VM host or phone on it, or are boxed together under the port.",
+    hint: "How things are wired: the gateway at the top, the core switch it plugs into, and the other switches and APs branching out from it. Each device sits under the switch port or AP where its MAC address is seen; devices sharing one port sit behind the AP, VM host or phone on it, or are boxed together under the port.",
   },
   { value: "subnets", label: "Subnets", hint: "The gateway, each subnet, and the devices in it." },
 ] as const;
@@ -44,6 +44,7 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
         uplinkDeviceId: devices.uplinkDeviceId,
         uplinkPort: devices.uplinkPort,
         mergedIntoId: devices.mergedIntoId,
+        hidden: devices.hidden,
       })
       .from(devices),
     db().select({ id: subnets.id, cidr: subnets.cidr, name: subnets.name, vlan: subnets.vlan }).from(subnets),
@@ -57,9 +58,12 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
   const others = new Map<number, string[]>();
   for (const r of rows) if (r.mergedIntoId) others.set(r.mergedIntoId, [...(others.get(r.mergedIntoId) ?? []), r.ip]);
   const parentOf = new Map(rows.filter((r) => r.mergedIntoId).map((r) => [r.id, r.mergedIntoId!]));
+  // Hidden devices are left off the map, except one that visible devices plug into (a hidden switch),
+  // which stays so what hangs from it keeps its place.
+  const holdsVisible = new Set(rows.filter((r) => !r.hidden && r.uplinkDeviceId).map((r) => parentOf.get(r.uplinkDeviceId!) ?? r.uplinkDeviceId!));
   const list: MapDevice[] = rows
-    .filter((r) => !r.mergedIntoId)
-    .map(({ mergedIntoId: _, ...r }) => ({ ...r, uplinkDeviceId: r.uplinkDeviceId ? (parentOf.get(r.uplinkDeviceId) ?? r.uplinkDeviceId) : null, otherIps: others.get(r.id) ?? [] }));
+    .filter((r) => !r.mergedIntoId && (!r.hidden || holdsVisible.has(r.id)))
+    .map(({ mergedIntoId: _, hidden: __, ...r }) => ({ ...r, uplinkDeviceId: r.uplinkDeviceId ? (parentOf.get(r.uplinkDeviceId) ?? r.uplinkDeviceId) : null, otherIps: others.get(r.id) ?? [] }));
   const physical = physicalTree(list, subnetRows, new Map(aliasRows.map((a) => [`${a.deviceId}|${a.name}`, a.alias])));
   // Physical is the default once anything has been located on a switch or AP.
   const view = sp.view === "subnets" || sp.view === "physical" ? sp.view : physical.located ? "physical" : "subnets";
@@ -101,17 +105,15 @@ export default async function MapPage({ searchParams }: { searchParams: Promise<
             );
           })}
         </nav>
-        <MapLegend gatewayPath={view === "physical" && Boolean(gw?.parent)} />
+        <MapLegend backbone={view === "physical" && physical.backbone} />
       </div>
 
       <NetworkMap key={view} roots={roots} emptyHint="No devices yet. Add a subnet to sweep, or connect Active Directory or UniFi." />
 
-      {view === "physical" && gw?.parent ? (
-        <Notice tone="info" title={`Why ${gw.name} isn't at the top`}>
-          This view follows the cables, not the direction traffic flows. {gw.name} ({gw.ip}) is your gateway, and its MAC address is seen on{" "}
-          {gw.port ? `${gw.port} of ` : ""}
-          {gw.parent.name}, so it&apos;s drawn under that {gw.parent.kind === "ap" ? "access point" : gw.parent.kind === "switch" ? "switch" : "device"}. Traffic bound for the
-          internet follows the highlighted line through {gw.parent.name} to {gw.name}, which sends it out.
+      {view === "physical" && gw && !gw.located && physical.located > 0 ? (
+        <Notice tone="info" title={`${gw.name} isn't on the map's backbone yet`}>
+          {gw.name} ({gw.ip}) is your gateway, but no switch that answers SNMP sees it on a port, so the map can&apos;t tell which switch it plugs into. That switch is the core
+          switch, and the others branch out from it. Turn on SNMP on that switch, or add it as a device with an SNMP profile.
         </Notice>
       ) : null}
 

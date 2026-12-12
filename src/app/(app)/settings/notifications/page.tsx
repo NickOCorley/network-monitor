@@ -62,6 +62,8 @@ export default async function NotificationsPage() {
                     groupSec: r.groupSec,
                     kindMode: r.kindMode,
                     deviceKinds: r.deviceKinds,
+                    tagMode: r.tagMode,
+                    tags: r.tags,
                     enabled: r.enabled,
                   };
                   return (

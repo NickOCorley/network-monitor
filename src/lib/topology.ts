@@ -1,8 +1,9 @@
 /**
  * Builds the network map's trees from device rows. Pure functions: the map page loads the rows.
  *
- * Physical view: switches and APs with what's plugged into them (uplinks learned from switch MAC
- * tables and UniFi), and everything not located yet grouped by subnet. Devices that share one switch
+ * Physical view: the gateway at the top, the core switch it plugs into under it, and the other
+ * switches and APs branching out from there by the links between them, each with what's plugged into
+ * it (learned from switch MAC tables and UniFi). Everything not located yet is grouped by subnet. Devices that share one switch
  * port are drawn as what they most likely are: behind the AP or switch on that port, VMs under their
  * host, a PC behind its desk phone, or else boxed together under the port.
  * Subnets view: the gateway, each subnet, and the devices in it.
@@ -30,9 +31,6 @@ export type MapNode = {
   children: MapNode[];
 };
 
-/** What the page says about the gateway's place on the physical map. */
-export type GatewayPlacement = { name: string; ip: string; parent?: { name: string; kind: DeviceKind }; port?: string | null };
-
 export type MapDevice = {
   id: number;
   ip: string;
@@ -56,7 +54,7 @@ export type MapDevice = {
 export type MapSubnet = { id: number; cidr: string; name: string; vlan: number | null };
 
 const INFRA: DeviceKind[] = ["firewall", "router", "switch", "ap"];
-const KIND_ORDER: DeviceKind[] = ["firewall", "router", "switch", "ap", "hypervisor", "server", "storage", "vm", "workstation", "printer", "phone", "iot", "unknown"];
+const KIND_ORDER: DeviceKind[] = ["firewall", "router", "switch", "ap", "hypervisor", "server", "storage", "ups", "vm", "workstation", "printer", "phone", "iot", "unknown"];
 /** Leaf lists longer than this are cut, with a "+N more" link. */
 export const LEAF_LIMIT = 14;
 
@@ -190,36 +188,129 @@ function seenOn(port: string | null, parent: MapDevice): string {
 /** Switch port descriptions, keyed `${switchId}|${port name}`. */
 export type PortAliases = Map<string, string>;
 
-export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAliases: PortAliases = new Map()): { roots: MapNode[]; located: number; unplaced: number; gateway?: GatewayPlacement } {
+/** How a piece of network gear hangs off the gear above it. */
+type GearLink = {
+  /** The parent's port the child is seen on (from the child's own record). */
+  parentPort: string | null;
+  /** The child's port the parent is seen on (from the parent's record), when that's how they were found. */
+  childPort: string | null;
+};
+
+/**
+ * The network gear: the gateway, switches, APs, routers and firewalls, and anything other devices are
+ * seen behind (a switch whose type isn't known yet).
+ */
+function gearOf(devices: MapDevice[], gw: MapDevice | undefined): Set<number> {
+  const ids = new Set(devices.filter((d) => INFRA.includes(d.kind) || d.id === gw?.id).map((d) => d.id));
+  for (const d of devices) if (d.uplinkDeviceId) ids.add(d.uplinkDeviceId);
+  return ids;
+}
+
+/**
+ * Hangs the network gear in trees. A switch's MAC table only says which port another switch is seen
+ * on, and two linked switches usually see each other (each on its own end of the cable), so the links
+ * are treated as cables with no direction. Each tree then hangs from its top: the gateway, which makes
+ * the switch it plugs into the core switch, with the others branching out from there. A tree without
+ * the gateway hangs from its router or firewall, else from the switch with the most devices on it.
+ */
+function gearTree(devices: MapDevice[], gear: Set<number>, gw: MapDevice | undefined) {
+  const byId = new Map(devices.map((d) => [d.id, d]));
+  const near = new Map<number, Set<number>>();
+  for (const d of devices) {
+    const u = d.uplinkDeviceId;
+    if (!gear.has(d.id) || !u || u === d.id || !gear.has(u) || !byId.has(u)) continue;
+    near.set(d.id, (near.get(d.id) ?? new Set()).add(u));
+    near.set(u, (near.get(u) ?? new Set()).add(d.id));
+  }
+  const attached = new Map<number, number>();
+  for (const d of devices) if (d.uplinkDeviceId) attached.set(d.uplinkDeviceId, (attached.get(d.uplinkDeviceId) ?? 0) + 1);
+  const routerLike = (d: MapDevice) => d.kind === "firewall" || d.kind === "router";
+  // The first of these in each tree becomes its top.
+  const tops = [...near.keys()]
+    .map((id) => byId.get(id)!)
+    .sort((a, b) => Number(b.id === gw?.id) - Number(a.id === gw?.id) || Number(routerLike(b)) - Number(routerLike(a)) || (attached.get(b.id) ?? 0) - (attached.get(a.id) ?? 0) || byKindThenIp(a, b));
+
+  const parent = new Map<number, number>();
+  const links = new Map<number, GearLink>();
+  const done = new Set<number>();
+  for (const top of tops) {
+    if (done.has(top.id)) continue;
+    done.add(top.id);
+    // Breadth first, so each piece of gear hangs as close to the top as its links allow.
+    const queue = [top];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      const next = [...(near.get(cur.id) ?? [])]
+        .filter((id) => !done.has(id))
+        .map((id) => byId.get(id)!)
+        .sort(byKindThenIp);
+      for (const c of next) {
+        done.add(c.id);
+        parent.set(c.id, cur.id);
+        links.set(c.id, { parentPort: c.uplinkDeviceId === cur.id ? c.uplinkPort : null, childPort: cur.uplinkDeviceId === c.id ? cur.uplinkPort : null });
+        queue.push(c);
+      }
+    }
+  }
+  return { parent, links };
+}
+
+/** Drops the one link that closes each loop, leaving everything else where it is. */
+function breakLoops(parent: Map<number, number>) {
+  // 1: on the walk being followed; 2: known to end at a top.
+  const state = new Map<number, 1 | 2>();
+  for (const start of [...parent.keys()]) {
+    const walk: number[] = [];
+    let p: number | undefined = start;
+    while (p !== undefined && !state.has(p)) {
+      state.set(p, 1);
+      walk.push(p);
+      p = parent.get(p);
+    }
+    if (p !== undefined && state.get(p) === 1) parent.delete(walk[walk.length - 1]!);
+    for (const id of walk) state.set(id, 2);
+  }
+}
+
+/** The gateway on the physical map. `core`: the switch it plugs into, when a switch sees it. */
+export type GatewayPlacement = { name: string; ip: string; located: boolean; core?: { name: string; port: string | null } };
+
+export function physicalTree(
+  devices: MapDevice[],
+  subnets: MapSubnet[],
+  portAliases: PortAliases = new Map(),
+): { roots: MapNode[]; located: number; unplaced: number; backbone: boolean; gateway?: GatewayPlacement } {
   const byId = new Map(devices.map((d) => [d.id, d]));
   const gw = findGateway(devices, subnets);
   const shared = sharedPorts(devices, gw?.id);
-  const parent = new Map<number, number>();
+  const gear = gearOf(devices, gw);
+  const { parent, links } = gearTree(devices, gear, gw);
+  // Everything else: the switch port or AP it's seen on, or the device on that port it sits behind.
   for (const d of devices) {
+    if (gear.has(d.id)) continue;
     const p = shared.anchor.get(d.id)?.to ?? d.uplinkDeviceId;
     if (p && p !== d.id && byId.has(p)) parent.set(d.id, p);
   }
-  // Drop edges that would make a loop (two switches that each see the other on a port).
-  for (const d of devices) {
-    const seen = new Set<number>([d.id]);
-    for (let p = parent.get(d.id); p !== undefined; p = parent.get(p)) {
-      if (seen.has(p)) {
-        parent.delete(d.id);
-        break;
-      }
-      seen.add(p);
-    }
-  }
+  breakLoops(parent);
   const kids = new Map<number, MapDevice[]>();
   for (const [c, p] of parent) kids.set(p, [...(kids.get(p) ?? []), byId.get(c)!]);
 
-  // The gateway and every switch between it and the top of its tree.
-  const onPath = new Set<number>();
-  for (let p = gw?.id; p !== undefined; p = parent.get(p)) onPath.add(p);
+  const isGear = (d: MapDevice) => gear.has(d.id);
+  // The switch the gateway plugs into, now hanging under it.
+  const coreId = gw?.uplinkDeviceId && parent.get(gw.uplinkDeviceId) === gw.id ? gw.uplinkDeviceId : undefined;
+  const core = coreId ? byId.get(coreId) : undefined;
 
-  /** Its second line and the tooltip's "why it's here": its own port, or the device on that port it sits behind. */
+  /** Its second line and the tooltip's "why it's here". */
   const placement = (d: MapDevice, up: MapDevice | undefined): { sub: string; where: string | null } => {
     if (!up) return { sub: d.ip, where: null };
+    const link = links.get(d.id);
+    if (link) {
+      if (link.parentPort && link.childPort) return { sub: `${d.ip} · ${link.parentPort}`, where: `Its ${link.childPort} is linked to ${link.parentPort} of ${nameOf(up)}` };
+      if (link.parentPort) return { sub: link.parentPort === "Wi-Fi" ? `${d.ip} · Wi-Fi` : `${d.ip} · ${link.parentPort}`, where: seenOn(link.parentPort, up) };
+      const port = link.childPort ?? "a port";
+      if (gw && up.id === gw.id) return { sub: `${d.ip} · uplink ${port}`, where: `The gateway (${nameOf(up)}) is plugged into its ${port}` };
+      return { sub: `${d.ip} · uplink ${port}`, where: `Its ${port} leads up to ${nameOf(up)}` };
+    }
     const a = shared.anchor.get(d.id);
     const onPort = d.uplinkPort ? ` (${d.uplinkPort})` : "";
     if (a?.to === up.id) {
@@ -250,7 +341,7 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAli
         detail: [`All seen on ${port} of ${nameOf(d)}: most likely an unmanaged switch, or a device passing traffic through`],
         counts: countsOf(members),
         href: `/devices/${d.id}`,
-        path: members.some((m) => onPath.has(m.id)),
+        path: isGear(d) && members.some(isGear),
         children: capLeaves(
           members.map((m) => build(m, true)),
           `/devices/${d.id}`,
@@ -263,6 +354,8 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAli
     // Inside a port box the port is already the box's name.
     const node = deviceNode(d, inBox ? d.ip : sub, capLeaves(children, `/devices/${d.id}`));
     if (list.length) node.counts = countsOf(list);
+    // Links between network gear: the backbone, drawn highlighted.
+    node.path = Boolean(up && isGear(d) && isGear(up));
     const host = shared.hosts.get(d.id);
     if (host) {
       node.badge = host;
@@ -271,22 +364,21 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAli
     }
     if (gw && d.id === gw.id) {
       node.badge = "Gateway";
-      node.detail = [GATEWAY_NOTE, ...(where ? [where] : []), ...(node.detail ?? [])];
-    } else if (where) node.detail = [where, ...(node.detail ?? [])];
-    if (onPath.has(d.id)) {
-      node.path = Boolean(up);
-      if (gw && d.id !== gw.id) {
-        const next = children.find((c) => c.path);
-        const viaPort = parent.get(gw.id) === d.id ? gw.uplinkPort : null;
-        node.detail = [viaPort ? `The gateway (${nameOf(gw)}) is on ${viaPort}` : `On the way to the gateway${next ? ` via ${next.label}` : ""}`, ...(node.detail ?? [])];
-      }
+      const plugged = core ? (gw.uplinkPort ? `Plugged into ${gw.uplinkPort} of ${nameOf(core)}` : `Plugged into ${nameOf(core)}`) : null;
+      node.detail = [GATEWAY_NOTE, ...(plugged ? [plugged] : []), ...(where ? [where] : []), ...(node.detail ?? [])];
+    } else {
+      if (core && d.id === core.id && core.kind !== "ap") node.badge = "Core switch";
+      if (where) node.detail = [where, ...(node.detail ?? [])];
     }
     return node;
   };
 
   const roots = devices.filter((d) => !parent.has(d.id));
-  const placedRoots = roots.filter((d) => kids.has(d.id) || INFRA.includes(d.kind)).sort(byKindThenIp);
-  const loose = roots.filter((d) => !kids.has(d.id) && !INFRA.includes(d.kind));
+  const size = (id: number): number => (kids.get(id) ?? []).reduce((n, c) => n + 1 + size(c.id), 0);
+  const placedRoots = roots
+    .filter((d) => kids.has(d.id) || isGear(d))
+    .sort((a, b) => Number(b.id === gw?.id) - Number(a.id === gw?.id) || size(b.id) - size(a.id) || byKindThenIp(a, b));
+  const loose = roots.filter((d) => !kids.has(d.id) && !isGear(d));
 
   const out: MapNode[] = placedRoots.map((d) => build(d));
   if (loose.length) {
@@ -299,9 +391,10 @@ export function physicalTree(devices: MapDevice[], subnets: MapSubnet[], portAli
     if (other.length) groups.push({ id: "g-other", kind: "group", label: "Other addresses", sub: "Outside your subnets", counts: countsOf(other), href: "/devices?subnet=none", children: capLeaves(other.map(looseNode), "/devices?subnet=none") });
     out.push({ id: "g-unplaced", kind: "group", label: "Not located yet", sub: "No switch port or AP known", counts: countsOf(loose), children: groups });
   }
-  const gwParent = gw && parent.has(gw.id) ? byId.get(parent.get(gw.id)!)! : undefined;
-  const gateway: GatewayPlacement | undefined = gw ? { name: nameOf(gw), ip: gw.ip, parent: gwParent ? { name: nameOf(gwParent), kind: gwParent.kind } : undefined, port: gw.uplinkPort } : undefined;
-  return { roots: out, located: parent.size, unplaced: loose.length, gateway };
+  const gateway: GatewayPlacement | undefined = gw
+    ? { name: nameOf(gw), ip: gw.ip, located: parent.has(gw.id) || kids.has(gw.id), core: core ? { name: nameOf(core), port: gw.uplinkPort } : undefined }
+    : undefined;
+  return { roots: out, located: parent.size, unplaced: loose.length, backbone: links.size > 0, gateway };
 
   function looseNode(d: MapDevice): MapNode {
     const node = deviceNode(d, d.ip);
