@@ -10,13 +10,15 @@ import { db } from "@/db";
 import { captures } from "@/db/schema";
 import { isInternalIface } from "@/lib/capture-options";
 import { config } from "@/lib/config";
+import { renameRetry } from "@/lib/fs-retry";
 
 export const CAPTURE_DIR = process.env.NM_CAPTURE_DIR || "/captures";
 /** status.json is rewritten every 2 s; older than this, the agent isn't running. */
 const STALE_MS = 20_000;
 const FILE_RE = /^cap_\d+_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\.pcapng$/;
 
-export type AgentInterface = { name: string; state: string | null; mac: string | null; speedMbps: number | null; virtual: boolean };
+/** label: the adapter's name on Windows ("Ethernet"), where `name` is Npcap's \Device\NPF_{GUID}. */
+export type AgentInterface = { name: string; label?: string; state: string | null; mac: string | null; speedMbps: number | null; virtual: boolean };
 export type AgentCapture = { running: boolean; since: string | null; error: string | null; restarts: number; bytes: number };
 export type AgentStatus = {
   at: string;
@@ -54,7 +56,7 @@ export async function writeControl(): Promise<void> {
   await fs.mkdir(/* turbopackIgnore: true */ CAPTURE_DIR, { recursive: true });
   const tmp = path.join(/* turbopackIgnore: true */ CAPTURE_DIR, `.control.${process.pid}.tmp`);
   await fs.writeFile(/* turbopackIgnore: true */ tmp, body);
-  await fs.rename(/* turbopackIgnore: true */ tmp, path.join(/* turbopackIgnore: true */ CAPTURE_DIR, "control.json"));
+  await renameRetry(tmp, path.join(/* turbopackIgnore: true */ CAPTURE_DIR, "control.json"));
 }
 
 export type CaptureFile = {
@@ -128,8 +130,8 @@ export function interfaceOptions(status: AgentStatus | null): { value: string; l
   const describe = (i: AgentInterface) => {
     const parts = [i.state === "up" ? "up" : (i.state ?? "unknown")];
     if (i.speedMbps) parts.push(i.speedMbps >= 1000 ? `${i.speedMbps / 1000} Gbps` : `${i.speedMbps} Mbps`);
-    return `${i.name} · ${parts.join(" · ")}${i.virtual && !/^(eth|ens|enp|eno)/.test(i.name) ? " (virtual)" : ""}`;
+    return `${i.label || i.name} · ${parts.join(" · ")}${i.virtual && !/^(eth|ens|enp|eno)/.test(i.name) ? " (virtual)" : ""}`;
   };
   const rank = (i: AgentInterface) => (i.virtual && !/^(eth|ens|enp|eno)/.test(i.name) ? 1 : 0);
-  return [...list].sort((a, b) => rank(a) - rank(b) || (a.state === "up" ? 0 : 1) - (b.state === "up" ? 0 : 1) || a.name.localeCompare(b.name)).map((i) => ({ value: i.name, label: describe(i) }));
+  return [...list].sort((a, b) => rank(a) - rank(b) || (a.state === "up" ? 0 : 1) - (b.state === "up" ? 0 : 1) || (a.label || a.name).localeCompare(b.label || b.name)).map((i) => ({ value: i.name, label: describe(i) }));
 }

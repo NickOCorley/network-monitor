@@ -7,6 +7,11 @@
 # one-file installer (install.sh, with the updater and systemd units inside) attached. Installed
 # servers find the new version within 6 hours and install it at their chosen hour if automatic
 # updates are on.
+#
+# The "windows" job then builds the Windows version on a Windows runner and attaches it to the same
+# release: network-monitor-windows-x64-1.2.0.zip, install.ps1, network-monitor.ps1 and
+# SHA256SUMS-windows.txt (see .github/scripts/package-windows.ps1). Windows servers' updaters only
+# offer releases that have these files.
 
 name: Release
 
@@ -25,6 +30,9 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      built_at: ${{ steps.v.outputs.built_at }}
     steps:
       - uses: actions/checkout@v4
 
@@ -37,11 +45,12 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Stamp the version into the build
         run: |
           printf '{ "version": "%s", "commit": "%s", "builtAt": "%s" }\n' \
-            "${{ steps.v.outputs.version }}" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > src/build-info.json
+            "${{ steps.v.outputs.version }}" "$GITHUB_SHA" "${{ steps.v.outputs.built_at }}" > src/build-info.json
           cat src/build-info.json
 
       - uses: docker/setup-buildx-action@v3
@@ -77,3 +86,38 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" install.sh \
             --title "Slice Network Monitor ${{ steps.v.outputs.version }}" --generate-notes
+
+  windows:
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Stamp the version into the build
+        shell: pwsh
+        run: |
+          $info = '{ "version": "${{ needs.release.outputs.version }}", "commit": "${{ github.sha }}", "builtAt": "${{ needs.release.outputs.built_at }}" }'
+          [IO.File]::WriteAllText("src/build-info.json", "$info`n")
+          Get-Content src/build-info.json
+
+      - run: npm ci --no-audit --no-fund
+
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+      - name: Package
+        shell: pwsh
+        run: ./.github/scripts/package-windows.ps1 -Version "${{ needs.release.outputs.version }}" -Out dist
+
+      - name: Attach to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$env:GITHUB_REF_NAME" (Get-ChildItem dist -File).FullName --clobber

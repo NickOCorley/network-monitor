@@ -14,11 +14,13 @@ import "server-only";
  */
 import { spawn } from "node:child_process";
 import { X509Certificate, createPrivateKey, randomBytes, type KeyObject } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { makeSelfSignedPem } from "../../server/self-signed.mjs";
+import { renameRetry } from "./fs-retry";
 
 export const httpsActive = () => process.env.NM_HTTPS_ACTIVE === "1" && Boolean(process.env.NM_TLS_DIR);
 const dir = () => process.env.NM_TLS_DIR || "";
@@ -116,7 +118,7 @@ export async function certificatePem(): Promise<string | null> {
 async function writeAtomic(name: string, data: string, mode: number) {
   const tmp = file(`.${name}.${randomBytes(6).toString("hex")}.tmp`);
   await writeFile(tmp, data, { mode });
-  await rename(tmp, file(name));
+  await renameRetry(tmp, file(name));
 }
 
 /** Replaces the served certificate. meta.json goes last: it's what server/https.mjs watches. */
@@ -168,8 +170,14 @@ export async function makeSelfSigned(names: string[]) {
   await mkdir(tmp, { mode: 0o700 });
   try {
     const cn = names.find((n) => isIP(n) === 0 && n !== "localhost" && !n.startsWith("*")) ?? names[0]!;
+    // Same certificate as server/https.mjs makes on first start. Windows has no openssl command:
+    // there it's made with Node's crypto (server/self-signed.mjs), with the same contents.
+    if (process.platform === "win32") {
+      const pem = makeSelfSignedPem(names);
+      await save(pem.cert, pem.key, { source: "self-signed", createdAt: new Date().toISOString(), names });
+      return;
+    }
     const san = names.map((n) => (isIP(n) ? `IP:${n}` : `DNS:${n}`)).join(",");
-    // Same certificate as server/https.mjs makes on first start.
     const r = await run("openssl", [
       "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256", "-days", "825",
       "-subj", `/O=Slice Network Monitor/CN=${cn}`,
@@ -205,10 +213,15 @@ export type InstallResult = { ok: string } | { error: string; field?: "cert" | "
 
 const looksLikePem = (b: Buffer) => b.toString("latin1").includes("-----BEGIN ");
 
+/** Thrown by readPfx when this server has no openssl command (Windows, unless it's been installed). */
+const NO_OPENSSL = "no-openssl";
+
 /** Certificates and keys from a PFX/PKCS#12 file, via openssl (the password goes in the environment, not the command line). */
 async function readPfx(data: Buffer, password: string): Promise<{ certs: string[]; keys: string[] } | null> {
   for (const legacy of [false, true]) {
-    const r = await run("openssl", ["pkcs12", "-nodes", "-passin", "env:NM_PFX_PASS", ...(legacy ? ["-legacy"] : [])], { input: data, env: { NM_PFX_PASS: password } });
+    const r = await run("openssl", ["pkcs12", "-nodes", "-passin", "env:NM_PFX_PASS", ...(legacy ? ["-legacy"] : [])], { input: data, env: { NM_PFX_PASS: password } }).catch((e: NodeJS.ErrnoException) => {
+      throw e.code === "ENOENT" ? new Error(NO_OPENSSL) : e;
+    });
     if (r.code !== 0) continue;
     const blocks = pemBlocks(r.stdout);
     return { certs: blocks.filter((b) => b.type === "CERTIFICATE").map((b) => b.pem), keys: blocks.filter((b) => b.type.endsWith("PRIVATE KEY")).map((b) => b.pem) };
@@ -244,7 +257,18 @@ export async function installCertificate(input: InstallInput): Promise<InstallRe
   } else {
     certs = readCerts(input.cert);
     if (!certs.length) {
-      const pfx = await readPfx(input.cert, input.password).catch(() => null);
+      let noOpenssl = false;
+      const pfx = await readPfx(input.cert, input.password).catch((e: Error) => {
+        noOpenssl = e.message === NO_OPENSSL;
+        return null;
+      });
+      if (noOpenssl) {
+        return {
+          error:
+            "PFX files are read with OpenSSL, which this server doesn't have. Upload the certificate and its key as PEM files instead, or install OpenSSL on the server (winget install ShiningLight.OpenSSL.Light) and restart the portal.",
+          field: "cert",
+        };
+      }
       if (!pfx) {
         return {
           error: input.password

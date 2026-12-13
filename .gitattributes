@@ -2,3 +2,5 @@ deploy/install.sh text eol=lf
 deploy/network-monitor text eol=lf
 deploy/systemd/* text eol=lf
 *.sh text eol=lf
+deploy/windows/*.ps1 text eol=crlf
+.github/scripts/*.ps1 text eol=crlf

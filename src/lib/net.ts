@@ -59,6 +59,24 @@ export function normalizeMac(input: string | null | undefined): string | null {
   return hex.match(/../g)!.join(":");
 }
 
+/**
+ * Windows `arp -a` output → IP → MAC. Lines look like "  10.5.10.1   98-b7-85-22-e1-9d   dynamic"
+ * (the type word is translated on non-English Windows, so it isn't checked). Multicast and
+ * broadcast entries are left out.
+ */
+export function parseWindowsArp(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-f]{2}(?:-[0-9a-f]{2}){5})\b/i.exec(line);
+    if (!m) continue;
+    const mac = normalizeMac(m[2]);
+    // The low bit of the first byte marks a group (multicast) address.
+    if (!mac || parseInt(mac.slice(0, 2), 16) & 1) continue;
+    out.set(m[1]!, mac);
+  }
+  return out;
+}
+
 export function macFromBytes(buf: Buffer | Uint8Array | number[]): string | null {
   const bytes = Array.from(buf);
   if (bytes.length !== 6) return null;

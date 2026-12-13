@@ -1,14 +1,17 @@
 /** Choices and limits for packet captures. Pure: the forms (client) and the server both use it. */
 
-/** Interface names dumpcap accepts here (the capture agent checks the same). */
-export const IFACE_RE = /^[A-Za-z0-9._:@-]{1,32}$/;
+/**
+ * Interface names dumpcap accepts here (the capture agent checks the same): Linux names, or on
+ * Windows Npcap's device names (\Device\NPF_{GUID}).
+ */
+export const IFACE_RE = /^(?:[A-Za-z0-9._:@-]{1,32}|\\Device\\NPF_(?:\{[0-9A-Fa-f-]{36}\}|Loopback))$/;
 
 /**
  * The portal's own internal network: Docker's bridges and container links, loopback, and "any"
- * (which includes them). Captures can't record these: they carry the portal's database traffic,
+ * (which includes them), and on Windows Npcap's loopback adapter. Captures can't record these: they carry the portal's database traffic,
  * with password hashes and encrypted settings, which every portal user could then read.
  */
-export const isInternalIface = (name: string) => name === "any" || name === "lo" || /^(docker\d*|br-|veth)/.test(name);
+export const isInternalIface = (name: string) => name === "any" || name === "lo" || /^(docker\d*|br-|veth)/.test(name) || /^\\Device\\NPF_Loopback$/i.test(name);
 
 export const SNAPLEN_OPTIONS = [
   { value: "128", label: "Headers only (128 bytes)", hint: "Who talked to whom, ports, flags and timing. The smallest: roughly a tenth of full packets on busy links." },

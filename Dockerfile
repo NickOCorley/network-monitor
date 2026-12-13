@@ -38,6 +38,8 @@ COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 COPY --from=builder --chown=nextjs:nodejs /app/server/https.mjs ./https.mjs
+# https.mjs makes its self-signed certificate with openssl here; self-signed.mjs is the Windows way.
+COPY --from=builder --chown=nextjs:nodejs /app/server/self-signed.mjs ./self-signed.mjs
 # The capture container's agent (see compose.yaml).
 COPY --from=builder --chown=nextjs:nodejs /app/server/capture.mjs ./capture.mjs
 USER nextjs

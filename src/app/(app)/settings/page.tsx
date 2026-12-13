@@ -9,6 +9,7 @@ import { Icon } from "@/ui/icon";
 import { color, radius, s, space } from "@/ui/theme";
 import { SETTINGS_NAV, type StatusTone } from "./sections";
 import { sectionStatuses } from "./shared";
+import { hostCommand, hostWhere, onWindows } from "@/lib/host";
 
 export const metadata: Metadata = { title: "Settings" };
 
@@ -51,11 +52,11 @@ export default async function SettingsOverview() {
 
       <Panel title="This server">
         <div style={s.stack(space.md)}>
-          <p style={s.small}>The database and the background poller are set up by the installer, not here. To change the portal&apos;s port or network, run <code>sudo network-monitor config</code> on the server.</p>
+          <p style={s.small}>The database and the background poller are set up by the installer, not here. To change the portal&apos;s port{onWindows ? "" : " or network"}, run <code>{hostCommand("config")}</code> {hostWhere}.</p>
           <Facts
             items={[
               ["Sign-in", [login.local ? "Local admin account" : null, login.ad ? `Domain accounts${config.ad.loginGroup ? " in the allowed group" : ""}` : null].filter(Boolean).join(" · ") || "None"],
-              ["Database", "Local Postgres container"],
+              ["Database", onWindows ? "Local PostgreSQL service" : "Local Postgres container"],
               ["Background poller", config.pollerEnabled ? "On" : "Off (POLLER_ENABLED=false)"],
             ]}
           />

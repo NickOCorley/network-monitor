@@ -1,8 +1,9 @@
 # Slice Network Monitor
 
-Self-hosted network monitor for the LAN. It runs in Docker on an Ubuntu VM and serves a web
-portal over HTTPS on port 8080. Everything stays on your network: the database is a local Postgres
-container, and nothing calls out to the internet.
+Self-hosted network monitor for the LAN. It runs in Docker on an Ubuntu VM, or as Windows services
+on a Windows server, and serves a web portal over HTTPS on port 8080. Everything stays on your
+network: the database is a local Postgres (a container on Ubuntu, a service on Windows), and nothing
+calls out to the internet.
 
 ## What it does
 
@@ -45,6 +46,21 @@ curl -fsSL https://github.com/NickOCorley/network-monitor/releases/latest/downlo
 It installs Docker if needed, generates the server's own secrets, starts the newest release and sets
 up automatic updates. Then open the address it prints and create the admin account with the setup
 code it printed. Details, options and publishing a release: [deploy/README.md](deploy/README.md).
+
+## Deploy on Windows
+
+On Windows Server 2016 or later (or Windows 10/11), in PowerShell as administrator:
+
+```powershell
+irm https://github.com/NickOCorley/network-monitor/releases/latest/download/install.ps1 -OutFile $env:TEMP\nm-install.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\nm-install.ps1
+```
+
+It installs PostgreSQL and the portal as Windows services (no Docker), generates the server's own
+secrets, opens the ports in Windows Firewall and sets up automatic updates, then prints the address
+and the setup code. It's always on the server's own network, so MAC addresses and vendors work
+without extra setup. Packet capture needs Wireshark (with Npcap) on the server. Details:
+[deploy/README.md](deploy/README.md#windows).
 
 After that:
 

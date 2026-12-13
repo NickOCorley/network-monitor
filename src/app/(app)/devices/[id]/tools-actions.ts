@@ -13,7 +13,7 @@ import { devices, subnets } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { intToIp, isIPv4, normalizeMac, parseCidr } from "@/lib/net";
 import { WELL_KNOWN_PORTS } from "@/lib/service-options";
-import { hopLines, parseTracepath } from "@/lib/tracepath";
+import { hopLines, parseTracepath, parseTracert } from "@/lib/tracepath";
 import { displayName } from "@/poller/inventory";
 import { icmpPing } from "@/poller/probe";
 
@@ -47,12 +47,17 @@ export async function traceTool(id: number): Promise<ToolResult> {
   const title = `Trace route to ${d.ip}`;
   // tracepath needs no privileges (unlike traceroute). -n: addresses only; names come from the
   // inventory. A hop that doesn't answer costs about 3 seconds, so 15 hops fit in the time limit.
+  // Windows has tracert instead (-d: addresses only; -w 1000: three 1 s tries for a silent hop).
+  // (Literal command names: the build traces execFile, and a computed one makes it copy the whole repository.)
+  const windows = process.platform === "win32";
   const out = await new Promise<string | null>((resolve) => {
-    execFile("tracepath", ["-n", "-m", "15", d.ip], { timeout: 55_000 }, (error, stdout) => resolve(error && !stdout ? null : String(stdout)));
+    const done = (error: Error | null, stdout: string) => resolve(error && !stdout ? null : String(stdout));
+    if (windows) execFile("tracert", ["-d", "-h", "15", "-w", "1000", d.ip], { timeout: 55_000, windowsHide: true }, done);
+    else execFile("tracepath", ["-n", "-m", "15", d.ip], { timeout: 55_000 }, done);
   });
   if (out === null) return { ok: false, title, lines: ["The trace didn't finish in time."] };
-  const hops = parseTracepath(out);
-  if (!hops.length) return { ok: false, title, lines: out.trim().split("\n").slice(0, 10) };
+  const hops = windows ? parseTracert(out, d.ip) : parseTracepath(out);
+  if (!hops.length) return { ok: false, title, lines: out.trim().split(/\r?\n/).slice(0, 10) };
   const ips = [...new Set(hops.map((h) => h.addr).filter((a): a is string => a !== null && isIPv4(a)))];
   const known = ips.length ? await db().select().from(devices).where(inArray(devices.ip, ips)) : [];
   const lines = hopLines(hops, new Map(known.map((k) => [k.ip, displayName(k)])));

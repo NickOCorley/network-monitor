@@ -4,6 +4,10 @@ Slice Network Monitor runs as two containers (the portal and its own Postgres) o
 Debian server or VM. `install.sh` sets it up in `/opt/network-monitor`, and the `network-monitor`
 command manages it afterwards.
 
+On **Windows Server** (2016 or later) or Windows 10/11 it runs as Windows services instead, with no
+Docker: see [Windows](#windows) at the end. Everything else here (HTTPS, updates, the portal's
+settings) works the same way.
+
 ## Install
 
 It's one command. Pick whichever fits:
@@ -188,7 +192,10 @@ git push origin v1.2.0
 
 The **Release** workflow (`.github/workflows/release.yml`) builds the image, pushes
 `ghcr.io/nickocorley/network-monitor:1.2.0` (and `:latest`), and creates a GitHub release with the
-one-file installer (`install.sh`) attached.
+one-file installer (`install.sh`) attached. A second job then builds the Windows version on a
+Windows runner and attaches `network-monitor-windows-x64-1.2.0.zip`, `install.ps1`,
+`network-monitor.ps1` and `SHA256SUMS-windows.txt` to the same release
+(`.github/scripts/package-windows.ps1`).
 
 ### Public or private image
 
@@ -215,3 +222,101 @@ sudo systemctl daemon-reload
 ```
 
 Then delete `/opt/network-monitor` (it holds the secrets and the database backups).
+
+## Windows
+
+On Windows the portal, its database and packet capture are Windows services: no Docker, no WSL. The
+server is always on its own network, so the portal sees MAC addresses and vendors of hosts on its
+subnets (as `--lan` does on Linux), receives syslog and traps with the senders' real addresses, and
+captures on the server's real network ports.
+
+### Install
+
+In PowerShell **as administrator** on the server:
+
+```powershell
+irm https://github.com/NickOCorley/network-monitor/releases/latest/download/install.ps1 -OutFile $env:TEMP\nm-install.ps1
+powershell -ExecutionPolicy Bypass -File $env:TEMP\nm-install.ps1
+```
+
+or from a copy of the repository: `powershell -ExecutionPolicy Bypass -File .\deploy\windows\install.ps1`.
+If the repository is private, the installer asks for a GitHub token that can read it (a fine-grained
+token for this repository only, with Contents: read-only) and keeps it for the updater in
+`secrets\github_token`, which the portal can't read. Pass it with `-GitHubToken (Read-Host -AsSecureString)`
+to skip the question.
+
+The installer:
+
+- downloads PostgreSQL 17 (EnterpriseDB's Windows binaries, about 370 MB, only the first time) and
+  runs it as **NetworkMonitorDB**, on 127.0.0.1 only. If the server lacks the Visual C++ runtime
+  PostgreSQL needs, it installs Microsoft's (checking its signature first);
+- generates this server's secrets;
+- downloads the newest release's Windows build, checks it against the release's SHA-256 list, and
+  runs it as **NetworkMonitor** (the portal) and **NetworkMonitorCapture** (packet capture);
+- opens the portal's port and UDP 514 (syslog) and 162 (SNMP traps) in Windows Firewall;
+- sets up the updater and the `network-monitor` command;
+- prints the address and the one-time **setup code**.
+
+Options: `-Port 8443`, `-Version 1.2.3`, `-Repo owner/name`, `-DbPort 5433` (new installs), and
+`-ZipPath` / `-PostgresZip` to install from files you've already downloaded (a server without
+internet access). Running it again upgrades the scripts and keeps the secrets, the data, the
+settings and the version.
+
+**Packet capture** needs [Wireshark](https://www.wireshark.org/download.html) with Npcap installed on
+the server. Leave Npcap's "restrict to administrators" option off: the capture service runs as its
+own unprivileged account. The Captures page lists the server's adapters by name ("Ethernet") once
+Wireshark is there; everything else works without it.
+
+**HTTPS** works as on Linux. The self-signed certificate is made without OpenSSL. Uploading a
+certificate as PEM files works out of the box; uploading a **PFX** file needs OpenSSL on the server
+(`winget install ShiningLight.OpenSSL.Light`, then `network-monitor restart`).
+
+### What's where
+
+| | |
+|---|---|
+| `C:\Program Files\NetworkMonitor\versions\<version>` | Each installed version (the newest three are kept). `current` points at the one running. |
+| `C:\Program Files\NetworkMonitor\pgsql` | PostgreSQL. |
+| `C:\Program Files\NetworkMonitor\bin` | `network-monitor.ps1` (and `.cmd`, on the PATH), and the service wrappers (WinSW) with their `.xml`, which are written from `install.json`: don't edit them. |
+| `C:\ProgramData\NetworkMonitor\install.json` | Port, HTTPS, repository and installed version. |
+| `C:\ProgramData\NetworkMonitor\secrets` | This server's secrets. Administrators, SYSTEM and the portal's service account can read them. |
+| `C:\ProgramData\NetworkMonitor\pgdata` | The database. |
+| `C:\ProgramData\NetworkMonitor\state` | How the portal and the updater talk, as on Linux. `state\app\tls` holds the HTTPS certificate. |
+| `C:\ProgramData\NetworkMonitor\backups`, `captures`, `logs` | Database backups, packet captures, and the services' and updater's logs. |
+
+The whole `C:\ProgramData\NetworkMonitor` folder is for administrators and SYSTEM only; each service
+account gets just what it needs. The portal runs as `NT SERVICE\NetworkMonitor` and capture as
+`NT SERVICE\NetworkMonitorCapture`, both virtual accounts with no password and no admin rights.
+PostgreSQL runs as `NT AUTHORITY\NetworkService`.
+
+### Updates
+
+The same as on Linux: automatic at the chosen hour, **Install now** in the portal, or
+`network-monitor update`. The updater is the scheduled task **Slice Network Monitor updater**
+(running as SYSTEM). It picks up the portal's requests within seconds and looks for new releases
+every 6 hours. Only releases with a Windows build count. Each install downloads and checks the new
+version, backs up the database, switches `current` to it and restarts the services. If it isn't
+healthy within 5 minutes, the previous version is put back. Its log: `C:\ProgramData\NetworkMonitor\logs\updater.log`.
+
+### Day to day
+
+In PowerShell as administrator:
+
+```
+network-monitor status            installed and newest version, services
+network-monitor update            install the newest version now (or: update 1.2.3)
+network-monitor backup            back up the database now
+network-monitor restore <file>    replace the database with a backup
+network-monitor logs              follow the portal's log
+network-monitor restart           restart the portal
+network-monitor config            port, HTTPS (config port 8443, config https off)
+network-monitor certificate       the HTTPS certificate: names, expiry, fingerprint (reset: make a new one)
+network-monitor setup-code        the one-time code for the setup page
+```
+
+### Uninstall
+
+```
+network-monitor uninstall               keeps the data in C:\ProgramData\NetworkMonitor
+network-monitor uninstall -DeleteData   deletes the database, secrets, backups and captures too
+```

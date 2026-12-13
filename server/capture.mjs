@@ -12,8 +12,11 @@
  * files first: older than keepDays, over maxBytes in all, or while the disk has less than minFreePct
  * free. A file still being written is never deleted. A capture's folder is deleted when the portal
  * drops it from control.json.
+ *
+ * On Windows (a native install) it's its own service, NetworkMonitorCapture, with Wireshark's dumpcap
+ * and Npcap. Interfaces are then Npcap's device names, \Device\NPF_{GUID}, listed with Get-NetAdapter.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -24,9 +27,13 @@ const TICK_MS = 2000;
 const PRUNE_MS = 30_000;
 const RETRY_MS = 30_000;
 const FILE_RE = /^cap_\d+_\d{14}\.pcapng$/;
-const IFACE_RE = /^[A-Za-z0-9._:@-]{1,32}$/;
+// The same as src/lib/capture-options.ts.
+const IFACE_RE = /^(?:[A-Za-z0-9._:@-]{1,32}|\\Device\\NPF_(?:\{[0-9A-Fa-f-]{36}\}|Loopback))$/;
 // The portal's internal network (its database traffic): never recorded, whatever control.json says.
-const INTERNAL_RE = /^(any|lo|docker\d*|br-.*|veth.*)$/;
+const INTERNAL_RE = /^(any|lo|docker\d*|br-.*|veth.*|\\Device\\NPF_Loopback)$/i;
+const WINDOWS = process.platform === "win32";
+// dumpcap names its files in local time; this makes that UTC (Windows' C runtime wants the offset).
+const UTC_TZ = WINDOWS ? "UTC0" : "UTC";
 
 const startedAt = new Date().toISOString();
 /** id → { proc, key, since, error, exitedAt, restarts, stderr } */
@@ -52,8 +59,9 @@ function readControl() {
   }
 }
 
-/** The server's network interfaces, from /sys (this container shares the server's network). */
+/** The server's network interfaces, from /sys (this container shares the server's network), or on Windows Get-NetAdapter's. */
 function interfaces() {
+  if (WINDOWS) return windowsInterfaces();
   try {
     return fs
       .readdirSync("/sys/class/net")
@@ -74,6 +82,40 @@ function interfaces() {
   }
 }
 
+/** Windows: the adapters as Npcap names them, refreshed every 30 s (PowerShell takes a second to start). */
+let winIfaces = [];
+let winIfacesAt = 0;
+let winIfacesBusy = false;
+const PS_ADAPTERS =
+  "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress -InputObject @(Get-NetAdapter | Select-Object Name, Status, Speed, MacAddress, Virtual, InterfaceGuid)";
+
+function windowsInterfaces() {
+  if (!winIfacesBusy && Date.now() - winIfacesAt > 30_000) {
+    winIfacesBusy = true;
+    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PS_ADAPTERS], { timeout: 20_000, windowsHide: true }, (error, stdout) => {
+      winIfacesBusy = false;
+      winIfacesAt = Date.now();
+      if (error) return log(`can't list network adapters: ${error.message}`);
+      try {
+        winIfaces = JSON.parse(String(stdout))
+          .filter((a) => /^\{[0-9A-Fa-f-]{36}\}$/.test(String(a.InterfaceGuid)))
+          .map((a) => ({
+            name: `\\Device\\NPF_${a.InterfaceGuid}`,
+            label: String(a.Name ?? ""),
+            state: a.Status === "Up" ? "up" : String(a.Status ?? "unknown").toLowerCase(),
+            mac: a.MacAddress ? String(a.MacAddress).replace(/-/g, ":").toLowerCase() : null,
+            speedMbps: Number(a.Speed) > 0 ? Math.round(Number(a.Speed) / 1e6) : null,
+            virtual: Boolean(a.Virtual),
+          }))
+          .sort((a, b) => Number(a.virtual) - Number(b.virtual) || a.label.localeCompare(b.label));
+      } catch (e) {
+        log(`can't read the network adapters: ${e.message}`);
+      }
+    });
+  }
+  return winIfaces;
+}
+
 const keyOf = (c) => JSON.stringify([c.iface, c.filter || "", Number(c.snaplen) || 0]);
 
 function start(c) {
@@ -82,7 +124,7 @@ function start(c) {
   const args = ["-i", c.iface, "-q", "-b", "interval:300", "-b", "filesize:262144", "-w", path.join(dir, "cap.pcapng")];
   if (Number(c.snaplen) > 0) args.push("-s", String(Number(c.snaplen)));
   if (c.filter) args.push("-f", String(c.filter));
-  const proc = spawn("dumpcap", args, { env: { ...process.env, TZ: "UTC" }, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn("dumpcap", args, { env: { ...process.env, TZ: UTC_TZ }, stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   const st = { proc, key: keyOf(c), since: new Date().toISOString(), error: null, exitedAt: 0, restarts: (running.get(c.id)?.restarts ?? -1) + 1, stderr: "" };
   proc.stderr.on("data", (b) => {
     st.stderr = (st.stderr + b.toString()).slice(-4000);
@@ -221,9 +263,28 @@ function writeStatus(ctl) {
   const tmp = `${STATUS}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(tmp, body);
-    fs.renameSync(tmp, STATUS);
+    renameRetry(tmp, STATUS);
+    statusError = null;
   } catch (e) {
-    log(`can't write ${STATUS}: ${e.message}`);
+    // Said once, not every 2 seconds.
+    if (statusError !== e.message) log(`can't write ${STATUS}: ${e.message}`);
+    statusError = e.message;
+  }
+}
+let statusError = null;
+
+/**
+ * Windows refuses to replace a file while anything else has it open without delete sharing
+ * (antivirus scanning it, for one): try again for a moment. On Linux the first try settles it.
+ */
+function renameRetry(from, to) {
+  for (let i = 0; ; i++) {
+    try {
+      return fs.renameSync(from, to);
+    } catch (e) {
+      if (!WINDOWS || i >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(e.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50 * (i + 1));
+    }
   }
 }
 

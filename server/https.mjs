@@ -13,7 +13,8 @@
  *   cert.pem    the certificate, then any intermediates
  *   key.pem     its private key (only the app's user can read it)
  *   meta.json   { source: "self-signed" | "installed", ... }, written last on every change
- * When there's none (or it can't be used), a self-signed one is made with openssl. The portal's
+ * When there's none (or it can't be used), a self-signed one is made with openssl (on Windows, which
+ * has no openssl command, with ./self-signed.mjs: the same certificate). The portal's
  * Settings → HTTPS page installs another; this file notices meta.json change and switches to it
  * without a restart. Self-signed certificates are renewed 30 days before they expire.
  *
@@ -30,6 +31,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
+import { makeSelfSignedPem } from "./self-signed.mjs";
 
 const log = (...args) => console.log("[https]", ...args);
 const PUBLIC_PORT = Number.parseInt(process.env.PORT ?? "", 10) || 8080;
@@ -234,20 +236,26 @@ function selfSign(names) {
   const tmp = fs.mkdtempSync(path.join(TLS_DIR, ".new-"));
   try {
     const cn = names.find((n) => net.isIP(n) === 0 && n !== "localhost" && !n.startsWith("*")) ?? names[0] ?? "localhost";
-    const san = names.map((n) => (net.isIP(n) ? `IP:${n}` : `DNS:${n}`)).join(",");
-    execFileSync(
-      "openssl",
-      [
-        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256", "-days", "825",
-        "-subj", `/O=Slice Network Monitor/CN=${cn}`,
-        "-addext", `subjectAltName=${san}`,
-        "-addext", "basicConstraints=critical,CA:FALSE",
-        "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
-        "-addext", "extendedKeyUsage=serverAuth",
-        "-keyout", path.join(tmp, "key.pem"), "-out", path.join(tmp, "cert.pem"),
-      ],
-      { stdio: ["ignore", "ignore", "pipe"], timeout: 30_000 },
-    );
+    if (process.platform === "win32") {
+      const pem = makeSelfSignedPem(names);
+      fs.writeFileSync(path.join(tmp, "key.pem"), pem.key, { mode: 0o600 });
+      fs.writeFileSync(path.join(tmp, "cert.pem"), pem.cert);
+    } else {
+      const san = names.map((n) => (net.isIP(n) ? `IP:${n}` : `DNS:${n}`)).join(",");
+      execFileSync(
+        "openssl",
+        [
+          "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256", "-days", "825",
+          "-subj", `/O=Slice Network Monitor/CN=${cn}`,
+          "-addext", `subjectAltName=${san}`,
+          "-addext", "basicConstraints=critical,CA:FALSE",
+          "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+          "-addext", "extendedKeyUsage=serverAuth",
+          "-keyout", path.join(tmp, "key.pem"), "-out", path.join(tmp, "cert.pem"),
+        ],
+        { stdio: ["ignore", "ignore", "pipe"], timeout: 30_000 },
+      );
+    }
     fs.chmodSync(path.join(tmp, "key.pem"), 0o600);
     fs.renameSync(path.join(tmp, "key.pem"), KEY);
     fs.renameSync(path.join(tmp, "cert.pem"), CERT);

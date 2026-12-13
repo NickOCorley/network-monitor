@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { Facts, Panel } from "@/components/bits";
 import { config } from "@/lib/config";
+import { onWindows } from "@/lib/host";
 import { timeAgo } from "@/lib/format";
 import { readInstalling, readResult, readStatus } from "@/lib/updates";
 import { APP_BUILT_AT, APP_COMMIT, APP_VERSION, compareVersions } from "@/lib/version";
@@ -52,7 +53,7 @@ export default async function UpdatesPage() {
               </span> : status?.latest ?? null],
               ["Last checked", status?.checkedAt ? timeAgo(new Date(status.checkedAt), now) : null],
               ["Check problem", status?.error ?? null],
-              ["Image", status?.image ? <span key="i" style={{ ...code, overflowWrap: "anywhere" }}>{status.image}</span> : null],
+              [onWindows ? "Source" : "Image", status?.image ? <span key="i" style={{ ...code, overflowWrap: "anywhere" }}>{status.image}</span> : null],
               ["Build", APP_COMMIT ? `${APP_COMMIT.slice(0, 7)}${APP_BUILT_AT ? `, built ${new Date(APP_BUILT_AT).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : ""}` : null],
             ]}
           />
@@ -66,7 +67,7 @@ export default async function UpdatesPage() {
           ) : null}
           {!status ? (
             <Notice tone="info" title="Updates are installed by hand here">
-              This copy wasn&apos;t installed with the updater (deploy/install.sh), so it can&apos;t update itself. On a server installed with the script, new versions are found and installed from this page.
+              This copy wasn&apos;t installed with the updater ({onWindows ? "deploy/windows/install.ps1" : "deploy/install.sh"}), so it can&apos;t update itself. On a server installed with the script, new versions are found and installed from this page.
             </Notice>
           ) : null}
         </div>

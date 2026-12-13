@@ -5,6 +5,7 @@ import { adminExists } from "@/lib/auth";
 import { Card } from "@/ui/components";
 import { color, font, s, space } from "@/ui/theme";
 import { SetupForm } from "./setup-form";
+import { hostCommand, hostWhere, onWindows } from "@/lib/host";
 
 export const metadata: Metadata = { title: "Set up" };
 export const dynamic = "force-dynamic";
@@ -27,7 +28,15 @@ export default async function SetupPage() {
                 This is a new install. Choose the user name and password for the local admin account. It always works, even when Active Directory is unreachable.
               </p>
               <p style={{ ...s.small, margin: 0 }}>
-                The setup code is in the server&apos;s log. On the server, run <code style={code}>sudo network-monitor setup-code</code> (or <code style={code}>docker compose logs web | grep &quot;setup code&quot;</code>).
+                {onWindows ? (
+                  <>
+                    The setup code is in the server&apos;s log. {hostWhere[0]!.toUpperCase() + hostWhere.slice(1)}, run <code style={code}>{hostCommand("setup-code")}</code>.
+                  </>
+                ) : (
+                  <>
+                    The setup code is in the server&apos;s log. On the server, run <code style={code}>sudo network-monitor setup-code</code> (or <code style={code}>docker compose logs web | grep &quot;setup code&quot;</code>).
+                  </>
+                )}
               </p>
             </div>
             <SetupForm />

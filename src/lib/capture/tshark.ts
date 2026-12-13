@@ -13,6 +13,13 @@ import { firstPacketBytes, parseFollowRaw, parsePdml, parseStats, type DetailNod
 import type { CaptureFile } from "./store";
 
 const MAX_PARALLEL = 2;
+/**
+ * Windows has no sh and no process groups. There, several files are joined into a temporary file
+ * with mergecap first (instead of piped into tshark), and processes are stopped one by one.
+ */
+const WINDOWS = process.platform === "win32";
+/** For editcap and dumpcap: their times in UTC. Windows' C runtime wants the offset spelled out. */
+const UTC_TZ = WINDOWS ? "UTC0" : "UTC";
 /** tshark's exit code for a display filter it can't compile. */
 const INVALID_FILTER = 4;
 const QUEUE_WAIT_MS = 30_000;
@@ -63,6 +70,7 @@ type RunResult = { stdout: Buffer; stderr: string; code: number | null; timedOut
 
 /** Kills a process and everything it started (a pipeline runs in its own process group). */
 function killAll(p: ChildProcess) {
+  if (WINDOWS) return void p.kill();
   try {
     if (p.pid) process.kill(-p.pid, "SIGKILL");
   } catch {
@@ -70,9 +78,25 @@ function killAll(p: ChildProcess) {
   }
 }
 
+/** Spawn options: its own process group (so killAll stops a whole pipeline), except on Windows. */
+const own = { detached: !WINDOWS, windowsHide: true } as const;
+
+let mergeSeq = 0;
+
+/** Windows: joins the files into one temporary file (deleted by the caller), in time order. */
+async function mergeToTemp(files: CaptureFile[], signal?: AbortSignal): Promise<string> {
+  const tmp = path.join(/* turbopackIgnore: true */ os.tmpdir(), `nm-merge-${process.pid}-${Date.now()}-${mergeSeq++}.pcapng`);
+  const r = await run("mergecap", ["-a", "-F", "pcapng", "-w", tmp, ...files.map((f) => f.path)], { timeoutMs: 300_000, signal });
+  if (r.code || r.timedOut) {
+    await fsp.rm(/* turbopackIgnore: true */ tmp, { force: true });
+    throw new Error(complaint(r.stderr) ?? "Couldn't join the capture files.");
+  }
+  return tmp;
+}
+
 function run(cmd: string, args: string[], opts: { timeoutMs?: number; maxBytes?: number; env?: Record<string, string>; signal?: AbortSignal } = {}): Promise<RunResult> {
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...opts.env }, detached: true });
+    const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...opts.env }, ...own });
     const out: Buffer[] = [];
     let size = 0;
     let stderr = "";
@@ -116,7 +140,7 @@ const merged = (files: CaptureFile[], tail: string) => ["-c", `mergecap -a -F pc
 export async function checkDisplayFilter(filter: string, signal?: AbortSignal): Promise<string | null> {
   if (!filter.trim()) return null;
   // tshark compiles the filter before it opens the file, and exits with 4 when the filter is wrong.
-  const r = await inSlot(() => run("tshark", ["-n", "-r", "/dev/null", "-Y", filter], { timeoutMs: 15_000, signal }), signal);
+  const r = await inSlot(() => run("tshark", ["-n", "-r", WINDOWS ? "NUL" : "/dev/null", "-Y", filter], { timeoutMs: 15_000, signal }), signal);
   return r.code === INVALID_FILTER ? (complaint(r.stderr) ?? "Wireshark doesn't accept that filter.") : null;
 }
 
@@ -178,7 +202,7 @@ function readRows(f: CaptureFile, filter: string, want: number, timeoutMs: numbe
   return new Promise((resolve) => {
     const args = ["-n", "--color", "-r", f.path, "-Y", filter, "-T", "fields", "-E", "separator=/t", "-E", "occurrence=f", "-E", "quote=n"];
     for (const e of LIST_FIELDS) args.push("-e", e);
-    const p: ChildProcess = spawn("tshark", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const p: ChildProcess = spawn("tshark", args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const rows: PacketRow[] = [];
     let buf = "";
     let stderr = "";
@@ -283,10 +307,21 @@ export async function windowStats(files: CaptureFile[], from: Date, to: Date, fi
     const f = withUser(timeFilter(from, to), filter);
     const z = [`io,phs,${f}`, `conv,ip,${f}`, `conv,tcp,${f}`, `conv,udp,${f}`, `endpoints,ip,${f}`];
     const opts = { timeoutMs: 120_000, maxBytes: 32 * 1024 * 1024, signal };
-    const r =
-      files.length === 1
-        ? await run("tshark", ["-n", "-r", files[0]!.path, "-q", ...z.flatMap((x) => ["-z", x])], opts)
-        : await run("sh", merged(files, `tshark -n -r - -q ${z.map((_, i) => `-z "$NM_Z${i}"`).join(" ")}`), { ...opts, env: Object.fromEntries(z.map((x, i) => [`NM_Z${i}`, x])) });
+    let r: RunResult;
+    if (files.length === 1) r = await run("tshark", ["-n", "-r", files[0]!.path, "-q", ...z.flatMap((x) => ["-z", x])], opts);
+    else if (WINDOWS) {
+      let tmp: string;
+      try {
+        tmp = await mergeToTemp(files, signal);
+      } catch (e) {
+        return { ...empty, error: (e as Error).message };
+      }
+      try {
+        r = await run("tshark", ["-n", "-r", tmp, "-q", ...z.flatMap((x) => ["-z", x])], opts);
+      } finally {
+        await fsp.rm(/* turbopackIgnore: true */ tmp, { force: true });
+      }
+    } else r = await run("sh", merged(files, `tshark -n -r - -q ${z.map((_, i) => `-z "$NM_Z${i}"`).join(" ")}`), { ...opts, env: Object.fromEntries(z.map((x, i) => [`NM_Z${i}`, x])) });
     if (r.timedOut) return { ...empty, error: "Counting took longer than 2 minutes. Pick a shorter time span." };
     const stats = parseStats(r.stdout.toString("utf8"));
     if (!stats.protocols.length && r.stderr.trim()) return { ...empty, error: complaint(r.stderr) ?? undefined };
@@ -310,10 +345,12 @@ export async function exportStream(files: CaptureFile[], from: Date, to: Date, f
   let p: ChildProcess;
   if (filter.trim()) {
     const f = withUser(timeFilter(from, to), filter);
-    p =
-      files.length === 1
-        ? spawn("tshark", ["-n", "-r", files[0]!.path, "-Y", f, "-F", "pcapng", "-w", "-"], { stdio: ["ignore", "pipe", "pipe"], detached: true })
-        : spawn("sh", merged(files, 'tshark -n -r - -Y "$NM_FILTER" -F pcapng -w -'), { stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, NM_FILTER: f } });
+    if (files.length === 1) p = spawn("tshark", ["-n", "-r", files[0]!.path, "-Y", f, "-F", "pcapng", "-w", "-"], { stdio: ["ignore", "pipe", "pipe"], ...own });
+    else if (WINDOWS) {
+      const tmp = await mergeToTemp(files);
+      temps.push(tmp);
+      p = spawn("tshark", ["-n", "-r", tmp, "-Y", f, "-F", "pcapng", "-w", "-"], { stdio: ["ignore", "pipe", "pipe"], ...own });
+    } else p = spawn("sh", merged(files, 'tshark -n -r - -Y "$NM_FILTER" -F pcapng -w -'), { stdio: ["ignore", "pipe", "pipe"], ...own, env: { ...process.env, NM_FILTER: f } });
   } else {
     const parts: string[] = [];
     for (const f of files) {
@@ -323,14 +360,14 @@ export async function exportStream(files: CaptureFile[], from: Date, to: Date, f
       }
       const tmp = path.join(/* turbopackIgnore: true */ os.tmpdir(), `nm-export-${process.pid}-${Date.now()}-${temps.length}.pcapng`);
       temps.push(tmp);
-      const r = await run("editcap", ["-F", "pcapng", "-A", editcapTime(from), "-B", editcapTime(to), f.path, tmp], { timeoutMs: 300_000, env: { TZ: "UTC" } });
+      const r = await run("editcap", ["-F", "pcapng", "-A", editcapTime(from), "-B", editcapTime(to), f.path, tmp], { timeoutMs: 300_000, env: { TZ: UTC_TZ } });
       if (r.code) {
         await Promise.all(temps.map((t) => fsp.rm(/* turbopackIgnore: true */ t, { force: true })));
         throw new Error(complaint(r.stderr) ?? "Couldn't cut the capture to that time.");
       }
       parts.push(tmp);
     }
-    p = spawn("mergecap", ["-a", "-F", "pcapng", "-w", "-", ...parts], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    p = spawn("mergecap", ["-a", "-F", "pcapng", "-w", "-", ...parts], { stdio: ["ignore", "pipe", "pipe"], ...own });
   }
   let stderr = "";
   p.stderr!.on("data", (b: Buffer) => (stderr = (stderr + b.toString()).slice(-4000)));
